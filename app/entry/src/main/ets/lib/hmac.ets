@@ -1,0 +1,19 @@
+/**
+ * cryptoFramework HMAC 适配器（仅设备侧使用）。
+ * 核心算法在 core/totp.ts 中，通过注入本函数实现真正的 HMAC-SHA1/256/512。
+ */
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+
+export const deviceHmac = async (
+  algorithm: string,
+  key: Uint8Array,
+  message: Uint8Array
+): Promise<Uint8Array> => {
+  const mac = cryptoFramework.createMac(algorithm);
+  const keyGenerator = cryptoFramework.createSymKeyGenerator('HMAC');
+  const symKey = await keyGenerator.convertKey({ data: key });
+  await mac.init(symKey);
+  await mac.update({ data: message });
+  const output = await mac.doFinal();
+  return output.data;
+};

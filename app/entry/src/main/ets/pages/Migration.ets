@@ -1,0 +1,387 @@
+import { router, promptAction } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import {
+  MigrationSite,
+  PreflightItem,
+  defaultMigrationSites,
+  defaultPreflightItems,
+  loadDoneKeys,
+  saveDoneKeys,
+  loadPreflightDoneKeys,
+  savePreflightDoneKeys,
+  siteGuide
+} from '../lib/migration';
+import { setWindowPrivacy } from '../lib/privacy';
+
+@Entry
+@Component
+struct Migration {
+  @State sites: MigrationSite[] = [];
+  @State preflight: PreflightItem[] = [];
+  @State doneCount: number = 0;
+  @State preflightDoneCount: number = 0;
+  @State ready: boolean = false;
+  private categoryList: string[] = ['开发与云', 'AI 服务', '根账号', '金融支付', '企业/基础设施', '其他'];
+
+  aboutToAppear(): void {
+    this.load();
+  }
+
+  onPageShow(): void {
+    setWindowPrivacy(getContext(this), false);
+  }
+
+  private appContext(): common.UIAbilityContext {
+    return getContext(this) as common.UIAbilityContext;
+  }
+
+  private async load(): Promise<void> {
+    const sites: MigrationSite[] = defaultMigrationSites();
+    const preflight: PreflightItem[] = defaultPreflightItems();
+    try {
+      const doneKeys: string[] = await loadDoneKeys(this.appContext());
+      for (let i = 0; i < sites.length; i++) {
+        if (doneKeys.indexOf(sites[i].key) >= 0) {
+          sites[i].done = true;
+        }
+      }
+      const preflightKeys: string[] = await loadPreflightDoneKeys(this.appContext());
+      for (let i = 0; i < preflight.length; i++) {
+        if (preflightKeys.indexOf(preflight[i].key) >= 0) {
+          preflight[i].done = true;
+        }
+      }
+    } catch (err) {
+      // 读取失败时按未完成展示
+    }
+    this.sites = sites;
+    this.preflight = preflight;
+    this.refreshCounts();
+    this.ready = true;
+  }
+
+  private refreshCounts(): void {
+    let siteCount: number = 0;
+    for (let i = 0; i < this.sites.length; i++) {
+      if (this.sites[i].done) {
+        siteCount = siteCount + 1;
+      }
+    }
+    this.doneCount = siteCount;
+    let preCount: number = 0;
+    for (let i = 0; i < this.preflight.length; i++) {
+      if (this.preflight[i].done) {
+        preCount = preCount + 1;
+      }
+    }
+    this.preflightDoneCount = preCount;
+  }
+
+  private sitesOf(category: string): MigrationSite[] {
+    const result: MigrationSite[] = [];
+    for (let i = 0; i < this.sites.length; i++) {
+      if (this.sites[i].category === category) {
+        result.push(this.sites[i]);
+      }
+    }
+    return result;
+  }
+
+  private async toggleSiteByKey(key: string): Promise<void> {
+    const sites: MigrationSite[] = [];
+    for (let i = 0; i < this.sites.length; i++) {
+      const site: MigrationSite = this.sites[i];
+      if (site.key === key) {
+        sites.push({ key: site.key, name: site.name, category: site.category, done: !site.done });
+      } else {
+        sites.push({ key: site.key, name: site.name, category: site.category, done: site.done });
+      }
+    }
+    this.sites = sites;
+    this.refreshCounts();
+    const doneKeys: string[] = [];
+    for (let i = 0; i < sites.length; i++) {
+      if (sites[i].done) {
+        doneKeys.push(sites[i].key);
+      }
+    }
+    try {
+      await saveDoneKeys(this.appContext(), doneKeys);
+    } catch (err) {
+      promptAction.showToast({ message: '进度保存失败' });
+    }
+  }
+
+  private async togglePreflightByKey(key: string): Promise<void> {
+    const items: PreflightItem[] = [];
+    for (let i = 0; i < this.preflight.length; i++) {
+      const item: PreflightItem = this.preflight[i];
+      if (item.key === key) {
+        items.push({ key: item.key, name: item.name, done: !item.done });
+      } else {
+        items.push({ key: item.key, name: item.name, done: item.done });
+      }
+    }
+    this.preflight = items;
+    this.refreshCounts();
+    const keys: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].done) {
+        keys.push(items[i].key);
+      }
+    }
+    try {
+      await savePreflightDoneKeys(this.appContext(), keys);
+    } catch (err) {
+      promptAction.showToast({ message: '检查项保存失败' });
+    }
+  }
+
+  private showGuide(site: MigrationSite): void {
+    promptAction.showDialog({
+      title: site.name + ' · 迁移步骤',
+      message: siteGuide(site.key),
+      buttons: [
+        {
+          text: '知道了',
+          color: $r('app.color.accent')
+        }
+      ]
+    }).catch(() => {
+    });
+  }
+
+  private resetProgress(): void {
+    AlertDialog.show({
+      title: '重置迁移进度',
+      message: '所有勾选（含迁移前检查）将被清除，已迁移的账号不受影响。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '重置',
+        fontColor: $r('app.color.danger'),
+        action: () => {
+          this.resetAll();
+        }
+      }
+    });
+  }
+
+  private async resetAll(): Promise<void> {
+    const sites: MigrationSite[] = [];
+    for (let i = 0; i < this.sites.length; i++) {
+      sites.push({
+        key: this.sites[i].key,
+        name: this.sites[i].name,
+        category: this.sites[i].category,
+        done: false
+      });
+    }
+    const preflight: PreflightItem[] = [];
+    for (let i = 0; i < this.preflight.length; i++) {
+      preflight.push({ key: this.preflight[i].key, name: this.preflight[i].name, done: false });
+    }
+    this.sites = sites;
+    this.preflight = preflight;
+    this.refreshCounts();
+    try {
+      await saveDoneKeys(this.appContext(), []);
+      await savePreflightDoneKeys(this.appContext(), []);
+    } catch (err) {
+      // ignore
+    }
+    promptAction.showToast({ message: '已重置' });
+  }
+
+  @Builder
+  preflightRow(item: PreflightItem) {
+    Row({ space: 10 }) {
+      Text(item.done ? '✓' : '○')
+        .fontSize(17)
+        .fontColor(item.done ? $r('app.color.success') : $r('app.color.text_quaternary'))
+        .width(22)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          this.togglePreflightByKey(item.key);
+        })
+      Text(item.name)
+        .fontSize(14)
+        .fontColor(item.done ? $r('app.color.text_tertiary') : $r('app.color.text_body'))
+        .decoration({ type: item.done ? TextDecorationType.LineThrough : TextDecorationType.None })
+        .layoutWeight(1)
+        .onClick(() => {
+          this.togglePreflightByKey(item.key);
+        })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+    .backgroundColor($r('app.color.card_bg'))
+    .borderRadius(12)
+  }
+
+  @Builder
+  siteRow(site: MigrationSite) {
+    Row({ space: 10 }) {
+      Text(site.done ? '✓' : '○')
+        .fontSize(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(site.done ? $r('app.color.success') : $r('app.color.text_quaternary'))
+        .width(24)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          this.toggleSiteByKey(site.key);
+        })
+      Text(site.name)
+        .fontSize(15)
+        .fontColor(site.done ? $r('app.color.text_tertiary') : $r('app.color.text_primary'))
+        .decoration({ type: site.done ? TextDecorationType.LineThrough : TextDecorationType.None })
+        .layoutWeight(1)
+        .onClick(() => {
+          this.toggleSiteByKey(site.key);
+        })
+      Text('步骤')
+        .fontSize(12)
+        .fontColor($r('app.color.accent'))
+        .padding({ left: 8, right: 4, top: 4, bottom: 4 })
+        .onClick(() => {
+          this.showGuide(site);
+        })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 10, top: 12, bottom: 12 })
+    .backgroundColor($r('app.color.card_bg'))
+    .borderRadius(12)
+  }
+
+  build() {
+    Column() {
+      Row() {
+        Text('← 返回')
+          .fontSize(15)
+          .fontColor($r('app.color.accent'))
+          .onClick(() => {
+            router.back();
+          })
+        Text('迁移助手')
+          .fontSize(17)
+          .fontWeight(FontWeight.Medium)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Center)
+        Text('      ')
+          .fontSize(15)
+      }
+      .width('100%')
+      .height(52)
+      .padding({ left: 16, right: 16 })
+
+      Scroll() {
+        Column() {
+          Column({ space: 8 }) {
+            Text('Authy 不支持导出，迁移需要逐站重绑：')
+              .fontSize(13)
+              .fontColor($r('app.color.text_secondary'))
+            Text('旧 iPhone 打开 Authy → 登录站点 → 关闭 2FA → 重新开启 → 用 AuthyH 扫一扫 → 用新码登录验证 → 保存恢复码。')
+              .fontSize(13)
+              .fontColor($r('app.color.text_secondary'))
+            Text('建议先拿一个低风险账号走完整流程，确认双端验证码一致后，再迁移 GitHub / OpenAI / 银行等关键账号。点「步骤」可看每个站点的操作路径。')
+              .fontSize(12)
+              .fontColor($r('app.color.text_tertiary'))
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(14)
+          .backgroundColor($r('app.color.info_bg'))
+          .borderRadius(14)
+
+          Row() {
+            Text('迁移前检查 ' + this.preflightDoneCount + ' / ' + this.preflight.length)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_body'))
+              .layoutWeight(1)
+            Text('重置')
+              .fontSize(13)
+              .fontColor($r('app.color.accent'))
+              .onClick(() => {
+                this.resetProgress();
+              })
+          }
+          .width('100%')
+          .margin({ top: 18, bottom: 6 })
+
+          if (this.preflightDoneCount < this.preflight.length) {
+            Text('建议全部确认后再迁移关键账号（恢复码是最后的保险）')
+              .fontSize(11)
+              .fontColor($r('app.color.warning_text'))
+              .width('100%')
+              .margin({ bottom: 6 })
+          }
+
+          ForEach(this.preflight, (item: PreflightItem) => {
+            this.preflightRow(item);
+          }, (item: PreflightItem) => item.key)
+
+          Row() {
+            Text('站点迁移清单 ' + this.doneCount + ' / ' + this.sites.length)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_body'))
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .margin({ top: 20, bottom: 6 })
+
+          Progress({ value: this.doneCount, total: this.sites.length, type: ProgressType.Linear })
+            .width('100%')
+            .height(8)
+            .color($r('app.color.accent'))
+            .backgroundColor($r('app.color.progress_bg'))
+
+          ForEach(this.categoryList, (category: string) => {
+            Column({ space: 6 }) {
+              Text(category)
+                .fontSize(13)
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+                .margin({ top: 16, bottom: 2 })
+                .padding({ left: 4 })
+              ForEach(this.sitesOf(category), (site: MigrationSite) => {
+                this.siteRow(site);
+              }, (site: MigrationSite) => site.key)
+            }
+            .width('100%')
+          }, (category: string) => category)
+
+          Button('扫码导入 Google Authenticator 迁移码')
+            .width('100%')
+            .height(44)
+            .margin({ top: 24 })
+            .backgroundColor($r('app.color.chip_bg'))
+            .fontColor($r('app.color.text_body'))
+            .onClick(() => {
+              router.pushUrl({ url: 'pages/AddAccount' });
+            })
+
+          Text('勾选进度与检查项只存在本机，用于记录迁移状态；AuthyH 不上传任何数据。')
+            .fontSize(11)
+            .fontColor($r('app.color.text_quaternary'))
+            .margin({ top: 16, bottom: 32 })
+            .width('100%')
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20 })
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.page_bg'))
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+}

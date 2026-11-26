@@ -1,0 +1,28 @@
+# HarmonyOS 构建产物与本地缓存
+app/.hvigor-home/
+app/.npm-cache/
+app/.hvigor/
+app/build/
+app/entry/build/
+app/oh_modules/
+app/entry/oh_modules/
+app/local.properties
+
+# 签名与敏感文件（不要提交）
+*.p12
+*.cer
+*.p7b
+*.pem
+signing/
+
+# 本机签名配置（DevEco 自动签名生成，含签名凭据与本机绝对路径）
+app/build-profile.json5
+
+# 本地工具状态（非项目代码）
+.qoder/
+.workbuddy/
+
+# 系统与编辑器
+.DS_Store
+.idea/
+*.log

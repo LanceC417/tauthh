@@ -1,0 +1,9 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/AddAccount",
+    "pages/Settings",
+    "pages/Migration",
+    "pages/EditAccount"
+  ]
+}
