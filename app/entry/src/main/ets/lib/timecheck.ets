@@ -4,6 +4,7 @@
  */
 import { systemDateTime } from '@kit.BasicServicesKit';
 
+/** 返回系统自动对时是否开启；API 不支持或异常时按“已开启”处理。 */
 export function isAutoTimeEnabled(): boolean {
   try {
     return systemDateTime.getAutoTimeStatus();

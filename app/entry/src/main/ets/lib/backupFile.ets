@@ -4,6 +4,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 
+/** 回退方案：弹系统“另存为”，把加密字节写成 .ahbk；默认目录不可用时使用。 */
 export async function saveBackupFile(context: common.UIAbilityContext, data: Uint8Array): Promise<string> {
   const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
   const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
@@ -23,6 +24,7 @@ export async function saveBackupFile(context: common.UIAbilityContext, data: Uin
   return uri;
 }
 
+/** 选择 .ahbk 备份文件：限制 5MB/64B，避免误选大文件或空文件。 */
 export async function pickBackupFile(context: common.UIAbilityContext): Promise<Uint8Array> {
   const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
   const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();

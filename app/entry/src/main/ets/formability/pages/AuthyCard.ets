@@ -1,3 +1,5 @@
+// 服务卡片（静态）：只做“打开 App”的入口，不展示实时验证码。
+// 三方卡片不支持秒级刷新，实时验证码仍在首页查看。
 @Entry
 @Component
 struct AuthyCard {

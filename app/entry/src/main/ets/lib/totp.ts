@@ -8,6 +8,16 @@
  *
  * 覆盖：Base32 / Base64 编解码、RFC 4226 HOTP、RFC 6238 TOTP、
  *       otpauth:// URI 解析与生成、Google Authenticator 迁移二维码解析。
+ *
+ * 模块地图（按文件内顺序）：
+ *   1. 通用校验 / Base32 / Base64 / UTF-8
+ *   2. HOTP / TOTP（HMAC 由调用方注入，便于 Node 测试）
+ *   3. otpauth:// 解析与生成
+ *   4. Google Authenticator 迁移 protobuf 解析
+ *   5. 账号模型（AccountRecord / StoredAccount）
+ *   6. 二进制元数据与备份载荷序列化
+ *
+ * 这个文件不依赖任何 HarmonyOS API，可以直接用 Node 跑测试。
  */
 
 const BASE32_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -50,6 +60,7 @@ interface ProtoField {
   wire: number;
 }
 
+/* #region 通用校验与编码 */
 // ---------------------------------------------------------------------------
 // 通用校验
 // ---------------------------------------------------------------------------
@@ -79,6 +90,7 @@ export function validateOtpConfig(config: OtpConfig): void {
 // Base32（RFC 4648，otpauth 惯例不加填充）
 // ---------------------------------------------------------------------------
 
+/** Base32 解码：忽略 =、空格、连字符和换行；遇到非法字符直接抛错。 */
 export function base32Decode(input: string): Uint8Array {
   const upper: string = input.toUpperCase();
   let cleaned: string = '';
@@ -112,6 +124,7 @@ export function base32Decode(input: string): Uint8Array {
   return result;
 }
 
+/** Base32 编码（RFC 4648，不带 = 填充，符合 otpauth 惯例）。 */
 export function base32Encode(bytes: Uint8Array): string {
   let out: string = '';
   let buffer: number = 0;
@@ -134,6 +147,7 @@ export function base32Encode(bytes: Uint8Array): string {
 // Base64（兼容标准与 URL-safe；用于 Google 迁移二维码）
 // ---------------------------------------------------------------------------
 
+/** Base64 解码：同时兼容标准 +/ 与 URL-safe -_，忽略空白和 =。 */
 export function base64Decode(input: string): Uint8Array {
   let cleaned: string = '';
   for (let i = 0; i < input.length; i++) {
@@ -204,6 +218,9 @@ export function utf8Decode(bytes: Uint8Array): string {
   return out;
 }
 
+/* #endregion */
+
+/* #region HOTP / TOTP */
 // ---------------------------------------------------------------------------
 // HOTP / TOTP（RFC 4226 / RFC 6238）
 // hmacFn 由调用方注入，签名：(algorithm, key, message) => Promise<Uint8Array>
@@ -217,6 +234,10 @@ function padCode(value: number, digits: number): string {
   return text;
 }
 
+/**
+ * RFC 4226 HOTP：HMAC → 动态截断 → mod 10^digits。
+ * hmacFn 由调用方注入（设备侧 cryptoFramework，测试侧 node:crypto）。
+ */
 export async function generateHOTP(
   config: OtpConfig,
   counter: number,
@@ -251,6 +272,7 @@ export async function generateHOTP(
   return padCode(binary % modulus, config.digits);
 }
 
+/** 当前时间对应的 TOTP 计数器：floor(ms / 1000 / period)。 */
 export function totpCounter(timeMs: number, period: number): number {
   if (!(timeMs >= 0)) {
     throw new Error('时间戳非法');
@@ -261,6 +283,7 @@ export function totpCounter(timeMs: number, period: number): number {
   return Math.floor(timeMs / 1000 / period);
 }
 
+/** 当前周期剩余整秒数（用于卡片文字）。 */
 export function secondsRemaining(timeMs: number, period: number): number {
   if (period < 1) {
     throw new Error('周期非法');
@@ -278,6 +301,7 @@ export function secondsRemainingFloat(timeMs: number, period: number): number {
   return period - elapsed;
 }
 
+/** RFC 6238 TOTP：用时间计数器调用 HOTP。 */
 export async function generateTOTP(
   config: OtpConfig,
   timeMs: number,
@@ -286,6 +310,9 @@ export async function generateTOTP(
   return generateHOTP(config, totpCounter(timeMs, config.period), hmacFn);
 }
 
+/* #endregion */
+
+/* #region otpauth URI */
 // ---------------------------------------------------------------------------
 // otpauth:// URI
 // ---------------------------------------------------------------------------
@@ -347,6 +374,7 @@ function hasParam(params: QueryParam[], key: string): boolean {
   return false;
 }
 
+/** 解析 otpauth://totp|hotp/...：兼容 label 里的 issuer:account 和 ?issuer= 参数。 */
 export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
   const text: string = uri.trim();
   const prefix: string = 'otpauth://';
@@ -431,6 +459,7 @@ export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
   };
 }
 
+/** 生成 otpauth:// 链接（导出二维码/剪贴板用）。 */
 export function buildOtpAuthUri(parsed: ParsedOtpAuth): string {
   const label: string = parsed.issuer.length > 0
     ? parsed.issuer + ':' + parsed.account
@@ -449,6 +478,9 @@ export function buildOtpAuthUri(parsed: ParsedOtpAuth): string {
   return 'otpauth://' + parsed.type + '/' + encodeURIComponent(label) + '?' + query;
 }
 
+/* #endregion */
+
+/* #region Google 迁移解析 */
 // ---------------------------------------------------------------------------
 // Protobuf 读取（只读，够用即可）
 // ---------------------------------------------------------------------------
@@ -609,6 +641,7 @@ function readMigrationAccount(data: Uint8Array): ParsedOtpAuth {
   };
 }
 
+/** 解析 Google Authenticator 迁移二维码里的 protobuf（otpauth-migration://）。 */
 export function parseGoogleMigrationPayload(base64Data: string): GoogleMigrationResult {
   const bytes: Uint8Array = base64Decode(base64Data);
   const reader: ProtoReader = new ProtoReader(bytes);
@@ -644,6 +677,7 @@ export function parseGoogleMigrationPayload(base64Data: string): GoogleMigration
   };
 }
 
+/** 解析完整的 otpauth-migration:// 链接，取出 data 参数再走 protobuf。 */
 export function parseGoogleMigrationUri(uri: string): GoogleMigrationResult {
   const text: string = uri.trim();
   if (text.indexOf('otpauth-migration://') !== 0) {
@@ -662,6 +696,9 @@ export function parseGoogleMigrationUri(uri: string): GoogleMigrationResult {
   return parseGoogleMigrationPayload(dataParam);
 }
 
+/* #endregion */
+
+/* #region 编码工具 */
 // ---------------------------------------------------------------------------
 // UTF-8 编码（UTF-8 解码见上方 utf8Decode）
 // ---------------------------------------------------------------------------
@@ -729,6 +766,9 @@ export function hexDecode(text: string): Uint8Array {
   return out;
 }
 
+/* #endregion */
+
+/* #region 账号模型 */
 // ---------------------------------------------------------------------------
 // 账号模型
 // ---------------------------------------------------------------------------
@@ -752,10 +792,12 @@ export interface StoredAccount {
   secret: Uint8Array;
 }
 
+/** 生成账号 id：时间戳 + 随机数转 36 进制，够短且本机唯一。 */
 export function generateAccountId(nowMs: number, random: number): string {
   return 'a' + Math.floor(nowMs).toString(36) + Math.floor(random * 100000000).toString(36);
 }
 
+/** 校验账号元数据（写入/读取/恢复前都会调用）。 */
 export function validateAccountRecord(record: AccountRecord): void {
   if (record.id.length === 0) {
     throw new Error('账号 id 不能为空');
@@ -781,6 +823,9 @@ export function validateAccountRecord(record: AccountRecord): void {
   }
 }
 
+/* #endregion */
+
+/* #region 二进制与备份载荷 */
 // ---------------------------------------------------------------------------
 // 二进制读写（本地存储与加密备份共用）
 // ---------------------------------------------------------------------------
@@ -868,6 +913,7 @@ const VAULT_MAGIC: number = 0x56;
 const VAULT_VERSION: number = 1;
 
 // 元数据只存"非密钥"信息；种子单独放在 Asset 的 SECRET 字段。
+/** 元数据二进制编码：只存非密钥字段，版本号便于以后扩展。 */
 export function encodeMetadata(record: AccountRecord): Uint8Array {
   validateAccountRecord(record);
   const writer: ByteWriter = new ByteWriter();
@@ -888,6 +934,7 @@ export function encodeMetadata(record: AccountRecord): Uint8Array {
   return writer.toBytes();
 }
 
+/** 元数据解码：校验 magic/version 后再读取字段，最后由 validateAccountRecord 兜底。 */
 export function decodeMetadata(bytes: Uint8Array): AccountRecord {
   const reader: ByteReader = new ByteReader(bytes);
   if (reader.readU8() !== METADATA_MAGIC_1 || reader.readU8() !== METADATA_MAGIC_2) {
@@ -923,6 +970,7 @@ export function decodeMetadataHex(text: string): AccountRecord {
 }
 
 // 加密备份的明文载荷：magic | version | count | (metadata, secret)*
+/** 备份明文载荷：magic | version | count | (metadata, secret)*。 */
 export function serializeVault(accounts: StoredAccount[]): Uint8Array {
   const writer: ByteWriter = new ByteWriter();
   writer.writeU8(VAULT_MAGIC);
@@ -935,6 +983,7 @@ export function serializeVault(accounts: StoredAccount[]): Uint8Array {
   return writer.toBytes();
 }
 
+/** 备份明文反序列化：逐条解码元数据/种子，并检查末尾无多余内容。 */
 export function deserializeVault(bytes: Uint8Array): StoredAccount[] {
   const reader: ByteReader = new ByteReader(bytes);
   if (reader.readU8() !== VAULT_MAGIC) {
@@ -962,3 +1011,4 @@ export function deserializeVault(bytes: Uint8Array): StoredAccount[] {
   }
   return accounts;
 }
+/* #endregion */

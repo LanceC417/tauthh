@@ -27,18 +27,21 @@ export function backupMinPasswordLength(): number {
   return MIN_PASSWORD_LENGTH;
 }
 
+/** 生成密码学安全随机字节（salt / IV）。 */
 function randomBytes(length: number): Uint8Array {
   const random = cryptoFramework.createRandom();
   const blob: cryptoFramework.DataBlob = random.generateRandomSync(length);
   return blob.data;
 }
 
+/** 把 source 复制到 dest 的指定偏移。 */
 function copyBytes(dest: Uint8Array, offset: number, source: Uint8Array): void {
   for (let i = 0; i < source.length; i++) {
     dest[offset + i] = source[i];
   }
 }
 
+/** 拼接多段字节，用于 header + ciphertext + tag。 */
 function concatBytes(parts: Uint8Array[]): Uint8Array {
   let total: number = 0;
   for (let i = 0; i < parts.length; i++) {
@@ -53,6 +56,7 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+/** 大端写 32 位整数（备份格式统一大端）。 */
 function writeU32(target: Uint8Array, offset: number, value: number): void {
   target[offset] = Math.floor(value / 16777216) % 256;
   target[offset + 1] = Math.floor(value / 65536) % 256;
@@ -60,11 +64,13 @@ function writeU32(target: Uint8Array, offset: number, value: number): void {
   target[offset + 3] = value % 256;
 }
 
+/** 大端读 32 位整数。 */
 function readU32(source: Uint8Array, offset: number): number {
   return source[offset] * 16777216 + source[offset + 1] * 65536
     + source[offset + 2] * 256 + source[offset + 3];
 }
 
+/** 常数时间比较 HMAC，降低时序侧信道风险。 */
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   if (left.length !== right.length) {
     return false;
@@ -76,6 +82,7 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return diff === 0;
 }
 
+/** PBKDF2-SHA256 派生 64 字节：前 32 字节 AES key，后 32 字节 HMAC key。 */
 async function deriveKeys(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
   const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
   const spec: cryptoFramework.PBKDF2Spec = {
@@ -89,6 +96,7 @@ async function deriveKeys(password: string, salt: Uint8Array, iterations: number
   return result.data;
 }
 
+/** AES-256-CBC/PKCS7 加密。 */
 async function aesEncrypt(key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
   const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
   const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
@@ -103,6 +111,7 @@ async function aesEncrypt(key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array
   return concatBytes([first.data, last.data]);
 }
 
+/** AES-256-CBC/PKCS7 解密。 */
 async function aesDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array> {
   const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
   const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
@@ -117,6 +126,10 @@ async function aesDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Arra
   return concatBytes([first.data, last.data]);
 }
 
+/**
+ * 加密备份：明文是 serializeVault(accounts)。
+ * 输出 = header + ciphertext + HMAC(header+ciphertext)，HMAC 使用派生的后 32 字节密钥。
+ */
 export async function encryptBackup(password: string, accounts: StoredAccount[]): Promise<Uint8Array> {
   if (password.length < MIN_PASSWORD_LENGTH) {
     throw new Error('备份密码至少 ' + MIN_PASSWORD_LENGTH + ' 位');
@@ -145,6 +158,10 @@ export async function encryptBackup(password: string, accounts: StoredAccount[])
   return concatBytes([header, ciphertext, tag]);
 }
 
+/**
+ * 解密备份：先校验 magic/版本/KDF 参数/长度，再验 HMAC，最后 AES 解密。
+ * HMAC 不通过统一报“密码错误或备份文件已损坏”，不区分具体原因。
+ */
 export async function decryptBackup(password: string, data: Uint8Array): Promise<StoredAccount[]> {
   if (data.length < HEADER_LENGTH + TAG_LENGTH + 1) {
     throw new Error('备份文件不完整');

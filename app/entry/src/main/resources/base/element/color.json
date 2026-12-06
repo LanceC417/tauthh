@@ -21,8 +21,32 @@
       "value": "#E8EAEE"
     },
     {
+      "name": "search_bg",
+      "value": "#E9EBEF"
+    },
+    {
       "name": "fab_bg",
       "value": "#33415C"
+    },
+    {
+      "name": "glass_top",
+      "value": "#D9FFFFFF"
+    },
+    {
+      "name": "glass_mid",
+      "value": "#80FFFFFF"
+    },
+    {
+      "name": "glass_bottom",
+      "value": "#B3FFFFFF"
+    },
+    {
+      "name": "glass_border",
+      "value": "#99FFFFFF"
+    },
+    {
+      "name": "glass_shadow",
+      "value": "#1F000000"
     },
     {
       "name": "text_primary",

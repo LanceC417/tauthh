@@ -4,6 +4,7 @@
  */
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 
+/** 设备侧 HMAC：把算法名、key、message 交给 cryptoFramework，返回原始摘要。 */
 export const deviceHmac = async (
   algorithm: string,
   key: Uint8Array,

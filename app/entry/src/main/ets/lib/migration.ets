@@ -15,6 +15,7 @@ export interface MigrationSite {
   done: boolean;
 }
 
+/** 默认迁移清单：按风险/类别覆盖常见 TOTP 站点，用户可逐项勾选。 */
 export function defaultMigrationSites(): MigrationSite[] {
   const sites: MigrationSite[] = [];
   sites.push({ key: 'discord', name: 'Discord / Steam / Slack', category: '其他', done: false });
@@ -40,6 +41,7 @@ export function defaultMigrationSites(): MigrationSite[] {
   return sites;
 }
 
+/** 读取已完成站点 key（逗号分隔）；未存过返回空数组。 */
 export async function loadDoneKeys(context: common.UIAbilityContext): Promise<string[]> {
   const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
   const value = await store.get(KEY_MIGRATION_DONE, '');
@@ -49,6 +51,7 @@ export async function loadDoneKeys(context: common.UIAbilityContext): Promise<st
   return value.split(',');
 }
 
+/** 保存已完成站点 key。 */
 export async function saveDoneKeys(context: common.UIAbilityContext, keys: string[]): Promise<void> {
   const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
   await store.put(KEY_MIGRATION_DONE, keys.join(','));
@@ -65,6 +68,7 @@ export interface PreflightItem {
   done: boolean;
 }
 
+/** 迁移前必须确认的事项：备份密码、恢复码、旧机可用、自动对时、已导出备份。 */
 export function defaultPreflightItems(): PreflightItem[] {
   const items: PreflightItem[] = [];
   items.push({ key: 'backupPassword', name: '已确认 Authy 备份密码并离线记录', done: false });
@@ -77,6 +81,7 @@ export function defaultPreflightItems(): PreflightItem[] {
 
 const KEY_PREFLIGHT_DONE: string = 'migrationPreflightDone';
 
+/** 读取已完成检查项 key。 */
 export async function loadPreflightDoneKeys(context: common.UIAbilityContext): Promise<string[]> {
   const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
   const value = await store.get(KEY_PREFLIGHT_DONE, '');
@@ -86,6 +91,7 @@ export async function loadPreflightDoneKeys(context: common.UIAbilityContext): P
   return value.split(',');
 }
 
+/** 保存已完成检查项 key。 */
 export async function savePreflightDoneKeys(context: common.UIAbilityContext, keys: string[]): Promise<void> {
   const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
   await store.put(KEY_PREFLIGHT_DONE, keys.join(','));
@@ -96,6 +102,7 @@ export async function savePreflightDoneKeys(context: common.UIAbilityContext, ke
 // 站点迁移步骤指引（离线文案，不联网）
 // ---------------------------------------------------------------------------
 
+/** 返回某个站点的离线迁移步骤；未知 key 回退到通用流程。 */
 export function siteGuide(key: string): string {
   if (key === 'discord') {
     return 'Discord：用户设置 → 我的账号 → 启用双重认证；Steam：账户明细 → 管理 Steam Guard → 重新配置。\n迁移后保存恢复码，并用新码退出重登验证。';

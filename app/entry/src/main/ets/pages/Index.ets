@@ -1,3 +1,17 @@
+// 首页（验证码列表 / 卡片）
+//
+// 页面职责：
+// 1. 从 Asset Store 读取全部账号（元数据 + 种子）；
+// 2. 每秒计算/复用 TOTP，交给 List/Grid 展示；
+// 3. 处理搜索、列表/卡片切换、点击复制、长按编辑/删除；
+// 4. 根据设置决定是否启用窗口级防截屏。
+//
+// 阅读提示：
+// - records/secrets/codes 是“源数据”，items 是“展示数据”；
+// - 排序只改变 order 数组，不移动 records，避免验证码索引错位；
+// - ForEach 的 key 是账号 id，卡片实例会被复用，靠 @ObjectLink 刷新倒计时。
+
+/* #region 导入 */
 import { router, promptAction, window } from '@kit.ArkUI';
 import { displaySync } from '@kit.ArkGraphics2D';
 import { common } from '@kit.AbilityKit';
@@ -15,12 +29,28 @@ import {
 import { deviceHmac } from '../lib/hmac';
 import { loadAllAccounts, deleteAccount } from '../lib/storage';
 import { authenticate, isUserAuthAvailable } from '../lib/applock';
-import { isAppLockEnabled, getLastBackupAt, getSortMode, isBackupPrompted, setBackupPrompted } from '../lib/settings';
+import {
+  isAppLockEnabled,
+  getLastBackupAt,
+  getSortMode,
+  isBackupPrompted,
+  setBackupPrompted,
+  isScreenshotBlocked,
+  normalizeSortMode,
+  SORT_MODE_NAME
+} from '../lib/settings';
 import { issuerColor, issuerInitial } from '../lib/icons';
 import { BrandBadge, brandBadgeFor } from '../lib/brandIcons';
 import { isAutoTimeEnabled } from '../lib/timecheck';
 import { setWindowPrivacy } from '../lib/privacy';
+/* #endregion */
 
+/* #region 常量与数据模型 */
+// 顶部/底部悬浮控件占用的高度：列表内容在视觉上避开它们，但页面上没有实色导航栏
+const CONTENT_TOP_INSET: number = 58;
+const CONTENT_BOTTOM_INSET: number = 70;
+
+// 倒计时环的帧级状态：由 displaySync 每帧更新，避免每秒重建整张卡片。
 @Observed
 class RingState {
   value: number = 0;
@@ -41,6 +71,7 @@ struct CountdownRingView {
   }
 }
 
+// 单张账号卡片在 UI 层的状态（验证码、倒计时、品牌图标等）。
 @Observed
 class AccountItem {
   id: string = '';
@@ -55,7 +86,10 @@ class AccountItem {
   badgeColor: string = '';
   badgeTint: boolean = true;
 }
+/* #endregion */
 
+/* #region 卡片组件 */
+// 列表模式卡片：左侧倒计时环 + 品牌图标，右侧站点/账号 + 验证码。
 @Component
 struct AccountCardView {
   @ObjectLink item: AccountItem;
@@ -139,6 +173,7 @@ struct AccountCardView {
   }
 }
 
+// 卡片模式：更紧凑的 2 列布局，底部显示账号和剩余秒数。
 @Component
 struct GridCardView {
   @ObjectLink item: AccountItem;
@@ -220,10 +255,16 @@ struct GridCardView {
     )
   }
 }
+/* #endregion */
 
 @Entry
 @Component
 struct Index {
+  /* #region 状态 */
+  // 安全区由 EntryAbility 计算后写入 AppStorage；页面只负责让位
+  @StorageLink('safeTop') safeTop: number = 0;
+  @StorageLink('safeBottom') safeBottom: number = 0;
+  // 展示数据（排序/过滤后的卡片）
   @State items: AccountItem[] = [];
   @State keyword: string = '';
   @State showSearch: boolean = false;
@@ -233,6 +274,8 @@ struct Index {
   @State locked: boolean = false;
   @State timeWarning: boolean = false;
   @State accountCount: number = 0;
+  @State screenshotBlocked: boolean = true;
+  // 源数据：records/secrets/codes 一一对应；排序不会改变这里的顺序
   private records: AccountRecord[] = [];
   private secrets: Uint8Array[] = [];
   private codes: string[] = [];
@@ -241,11 +284,14 @@ struct Index {
   private refreshing: boolean = false;
   private appLockEnabled: boolean = false;
   private lastUnlockAt: number = 0;
-  private sortMode: string = 'created';
+  private sortMode: string = 'issuer';
   private windowObj: window.Window | null = null;
   private pageVisible: boolean = false;
   private ringSync: displaySync.DisplaySync | null = null;
+  /* #endregion */
 
+  /* #region 生命周期与隐私 */
+  // 页面创建：启动 1 秒定时器、倒计时帧同步、应用锁检查和截屏监听。
   aboutToAppear(): void {
     this.timeWarning = !isAutoTimeEnabled();
     this.timerId = setInterval(() => {
@@ -256,12 +302,13 @@ struct Index {
     this.registerScreenshotGuard();
   }
 
+  // 监听系统截屏事件：仅在“禁止截屏”开启且页面可见时提示用户。
   private async registerScreenshotGuard(): Promise<void> {
     try {
       const win: window.Window = await window.getLastWindow(getContext(this));
       this.windowObj = win;
       win.on('screenshot', () => {
-        if (!this.pageVisible) {
+        if (!this.pageVisible || !this.screenshotBlocked) {
           return;
         }
         hilog.info(0x0000, 'authyh', 'screenshot event received');
@@ -272,20 +319,22 @@ struct Index {
     }
   }
 
+  // 每次回到首页：重新读取账号/排序/截图设置，并处理应用锁超时重锁。
   onPageShow(): void {
     this.pageVisible = true;
-    // 仅验证码页防截屏；退后台时保持开启，多任务卡片才有隐私蒙层
-    setWindowPrivacy(getContext(this), true);
+    this.applyScreenshotSetting();
     this.reload();
     this.maybeRelock();
     this.startRingSync();
   }
 
+  // 页面不可见时停止帧同步，避免后台继续刷新倒计时环。
   onPageHide(): void {
     this.pageVisible = false;
     this.stopRingSync();
   }
 
+  // 页面销毁：清理定时器、帧同步和截屏监听，防止泄漏。
   aboutToDisappear(): void {
     if (this.timerId >= 0) {
       clearInterval(this.timerId);
@@ -305,11 +354,33 @@ struct Index {
       this.windowObj = null;
     }
   }
+  /* #endregion */
 
+  /* #region 应用锁与截图 */
   private appContext(): common.UIAbilityContext {
     return getContext(this) as common.UIAbilityContext;
   }
 
+  // 禁止截屏是用户可选项；设置页开关关闭后立即恢复系统截图能力。
+  // 注意：preferences 读取是异步的，读完要再检查 pageVisible，
+  // 否则用户已经跳到设置页时，首页的延迟结果会把窗口隐私又打开。
+  private async applyScreenshotSetting(): Promise<void> {
+    let blocked: boolean = true;
+    try {
+      blocked = await isScreenshotBlocked(this.appContext());
+    } catch (err) {
+      blocked = true;
+    }
+    // 异步读取设置期间可能已经跳到设置页/编辑页：
+    // 那些页面有自己的隐私策略，不能被首页的延迟结果覆盖。
+    if (!this.pageVisible) {
+      return;
+    }
+    this.screenshotBlocked = blocked;
+    await setWindowPrivacy(this.appContext(), blocked);
+  }
+
+  // 首次进入时检查应用锁；设备没有可用的 PIN/指纹/人脸时直接放行，避免把用户锁在门外。
   private async checkAppLockOnce(): Promise<void> {
     try {
       const enabled: boolean = await isAppLockEnabled(this.appContext());
@@ -335,6 +406,7 @@ struct Index {
     }
   }
 
+  // 从后台回来时重锁：解锁后 60 秒内不重复验证，减少频繁打扰。
   private async maybeRelock(): Promise<void> {
     if (!this.appLockEnabled || this.locked) {
       return;
@@ -359,6 +431,11 @@ struct Index {
     }
   }
 
+  /* #endregion */
+
+  /* #region 数据加载与验证码 */
+  // 重新加载账号：Asset Store → records/secrets → 读取排序设置 → 生成首轮验证码。
+  // 失败时保留页面并显示“读取账号失败”，不把用户数据清空。
   private async reload(): Promise<void> {
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
@@ -372,9 +449,9 @@ struct Index {
       this.secrets = secrets;
       this.accountCount = records.length;
       try {
-        this.sortMode = await getSortMode(this.appContext());
+        this.sortMode = normalizeSortMode(await getSortMode(this.appContext()));
       } catch (err) {
-        this.sortMode = 'created';
+        this.sortMode = 'issuer';
       }
       const codes: string[] = [];
       const counters: number[] = [];
@@ -394,6 +471,7 @@ struct Index {
     this.maybePromptBackup();
   }
 
+  // 首次有账号且从未备份时提醒一次；用户选择“稍后”后不再反复弹。
   private async maybePromptBackup(): Promise<void> {
     if (this.records.length === 0) {
       return;
@@ -429,6 +507,7 @@ struct Index {
     }
   }
 
+  // 1 秒定时器入口：只有存在账号且当前没有刷新时才计算。
   private async tick(): Promise<void> {
     if (this.refreshing || this.records.length === 0) {
       return;
@@ -436,6 +515,7 @@ struct Index {
     await this.refreshCodes(false);
   }
 
+  // 启动 60fps 的倒计时环刷新；displaySync 比 setInterval 更平滑，也不会触发整页重建。
   private startRingSync(): void {
     if (this.ringSync === null) {
       const sync: displaySync.DisplaySync = displaySync.create();
@@ -465,6 +545,10 @@ struct Index {
     }
   }
 
+  // 刷新验证码。
+  // - force=true：账号列表变化/页面首次加载，全部重算；
+  // - force=false：每秒 tick，同一 TOTP 周期内直接复用旧码，减少 HMAC 计算。
+  // 计算完成后再 rebuild，保证 records 与 codes 的索引一致。
   private async refreshCodes(force: boolean): Promise<void> {
     if (this.refreshing) {
       return;
@@ -500,6 +584,10 @@ struct Index {
     }
   }
 
+  /* #endregion */
+
+  /* #region 排序与列表重建 */
+  // 把 6/7 位验证码显示成 3+3，8 位显示成 4+4，方便阅读。
   private formatCode(code: string): string {
     if (code.length === 6) {
       return code.substring(0, 3) + ' ' + code.substring(3);
@@ -513,6 +601,62 @@ struct Index {
     return code;
   }
 
+  // 排序用的站点键：issuer 为空时退回账号名，避免空字符串全部排在最前。
+  private issuerKey(record: AccountRecord): string {
+    return (record.issuer.length > 0 ? record.issuer : record.account).toLowerCase();
+  }
+
+  private accountKey(record: AccountRecord): string {
+    return record.account.toLowerCase();
+  }
+
+  // 默认排序：先站点、再账号、最后 sortOrder/id。
+  // 这样同一个 App 的不同账号一定相邻；比较的是 records 的下标，不移动源数组。
+  private compareByIssuer(left: number, right: number): number {
+    const a: AccountRecord = this.records[left];
+    const b: AccountRecord = this.records[right];
+    const ai: string = this.issuerKey(a);
+    const bi: string = this.issuerKey(b);
+    if (ai < bi) {
+      return -1;
+    }
+    if (ai > bi) {
+      return 1;
+    }
+    const aa: string = this.accountKey(a);
+    const ba: string = this.accountKey(b);
+    if (aa < ba) {
+      return -1;
+    }
+    if (aa > ba) {
+      return 1;
+    }
+    if (a.sortOrder !== b.sortOrder) {
+      return a.sortOrder - b.sortOrder;
+    }
+    return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+  }
+
+  // 按名称排序：把“站点 + 账号”拼成一个字符串比较，适合想按字母顺序浏览的用户。
+  private compareByName(left: number, right: number): number {
+    const a: AccountRecord = this.records[left];
+    const b: AccountRecord = this.records[right];
+    const an: string = this.issuerKey(a) + ' ' + this.accountKey(a);
+    const bn: string = this.issuerKey(b) + ' ' + this.accountKey(b);
+    if (an < bn) {
+      return -1;
+    }
+    if (an > bn) {
+      return 1;
+    }
+    if (a.sortOrder !== b.sortOrder) {
+      return a.sortOrder - b.sortOrder;
+    }
+    return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+  }
+
+  // 生成展示列表：排序 → 搜索过滤 → 复用 AccountItem → 更新验证码/倒计时/品牌图标。
+  // 复用实例是为了让 @ObjectLink 继续工作，避免每秒重建整张卡片导致倒计时闪烁。
   private rebuild(now: number): void {
     const list: AccountItem[] = [];
     // 复用已有实例：ForEach 键稳定为 id，卡片靠 @ObjectLink 观测原位属性变化刷新倒计时
@@ -525,18 +669,11 @@ struct Index {
     for (let i = 0; i < this.records.length; i++) {
       order.push(i);
     }
-    if (this.sortMode === 'name') {
-      order.sort((left: number, right: number): number => {
-        const a: string = (this.records[left].issuer + ' ' + this.records[left].account).toLowerCase();
-        const b: string = (this.records[right].issuer + ' ' + this.records[right].account).toLowerCase();
-        if (a < b) {
-          return -1;
-        }
-        if (a > b) {
-          return 1;
-        }
-        return 0;
-      });
+    // 默认「按应用分组」：同一个 App 的不同账号必须相邻，不能按添加顺序散开
+    if (this.sortMode === 'issuer') {
+      order.sort((left: number, right: number): number => this.compareByIssuer(left, right));
+    } else if (this.sortMode === SORT_MODE_NAME) {
+      order.sort((left: number, right: number): number => this.compareByName(left, right));
     }
     for (let k = 0; k < order.length; k++) {
       const i: number = order[k];
@@ -571,6 +708,10 @@ struct Index {
     this.items = list;
   }
 
+  /* #endregion */
+
+  /* #region 账号操作 */
+  // 复制验证码到系统剪贴板；标记 LOCALDEVICE，避免被跨设备同步。
   private async copyCode(item: AccountItem): Promise<void> {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, item.code);
@@ -585,6 +726,7 @@ struct Index {
     }
   }
 
+  // 长按卡片：只提供“编辑/删除”两个动作，避免首页堆太多入口。
   private showActions(item: AccountItem): void {
     AlertDialog.show({
       title: item.issuer,
@@ -605,11 +747,13 @@ struct Index {
     });
   }
 
+  // 通过全局 AppStorage 把账号 id 传给 EditAccount 页面（路由参数保持简单）。
   private openEdit(id: string): void {
     AppStorage.setOrCreate<string>('authyh_editing_id', id);
     router.pushUrl({ url: 'pages/EditAccount' });
   }
 
+  // 删除前二次确认；删除后重新加载，避免界面残留。
   private confirmDelete(item: AccountItem): void {
     AlertDialog.show({
       title: '删除账号',
@@ -639,38 +783,144 @@ struct Index {
     }
   }
 
-  @Builder
-  topIcon(icon: Resource, action: () => void) {
-    Row() {
-      Image(icon)
-        .width(22)
-        .height(22)
-        .fillColor($r('app.color.text_primary'))
+  /* #endregion */
+
+  /* #region 视图切换与 UI 构建器 */
+  // 搜索按钮：展开原生 Search 栏；关闭时清空关键词并恢复完整列表。
+  private toggleSearch(): void {
+    this.showSearch = !this.showSearch;
+    if (!this.showSearch && this.keyword.length > 0) {
+      this.keyword = '';
+      this.rebuild(Date.now());
     }
-    .width(44)
-    .height(44)
-    .justifyContent(FlexAlign.Center)
+  }
+
+  // 列表/卡片切换。
+  private toggleView(): void {
+    this.viewMode = this.viewMode === 'list' ? 'grid' : 'list';
+  }
+
+  private glassGradient(): Array<[ResourceColor, number]> {
+    return [
+      [$r('app.color.glass_top'), 0],
+      [$r('app.color.glass_mid'), 0.55],
+      [$r('app.color.glass_bottom'), 1]
+    ];
+  }
+
+  // 原生毛玻璃圆形按钮：系统背景模糊 + 白色渐变高光 + 细边 + 柔阴影，无实色背板。
+  @Builder
+  glassIconButton(symbol: Resource, label: string, action: () => void, size: number, iconSize: number) {
+    Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+        .linearGradient({ angle: 180, colors: this.glassGradient() })
+      SymbolGlyph(symbol)
+        .fontSize(iconSize)
+        .fontColor([$r('app.color.text_primary')])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+    }
+    .width(size)
+    .height(size)
+    .borderRadius(size / 2)
+    .clip(true)
+    .border({ width: 0.5, color: $r('app.color.glass_border') })
+    .shadow({ radius: 12, color: $r('app.color.glass_shadow'), offsetX: 0, offsetY: 4 })
     .onClick(action)
+    .accessibilityText(label)
   }
 
+  // 右下角主操作：添加账号。使用实色 FAB，和悬浮工具栏的毛玻璃按钮区分主次。
   @Builder
-  segment(icon: Resource, mode: string) {
-    Row() {
-      Image(icon)
-        .width(18)
-        .height(18)
-        .fillColor(this.viewMode === mode ? Color.White : $r('app.color.text_secondary'))
+  addButton() {
+    Stack() {
+      SymbolGlyph($r('sys.symbol.plus'))
+        .fontSize(24)
+        .fontColor([Color.White])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
     }
-    .width(58)
-    .height(32)
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.viewMode === mode ? $r('app.color.fab_bg') : Color.Transparent)
-    .borderRadius(10)
+    .width(52)
+    .height(52)
+    .borderRadius(26)
+    .backgroundColor($r('app.color.fab_bg'))
+    .shadow({ radius: 14, color: $r('app.color.glass_shadow'), offsetX: 0, offsetY: 5 })
     .onClick(() => {
-      this.viewMode = mode;
+      router.pushUrl({ url: 'pages/AddAccount' });
     })
+    .accessibilityText('添加账号')
   }
 
+  // 顶部两角：左上搜索、右上设置；中间留空，让页面看起来是悬浮图标而不是标题栏。
+  @Builder
+  topBar() {
+    Row() {
+      this.glassIconButton($r('sys.symbol.magnifyingglass'), '搜索', () => {
+        this.toggleSearch();
+      }, 44, 20)
+      Blank()
+      this.glassIconButton($r('sys.symbol.gearshape'), '设置', () => {
+        router.pushUrl({ url: 'pages/Settings' });
+      }, 44, 20)
+    }
+    .width('100%')
+    .height(44)
+    .padding({ left: 20, right: 20 })
+    .margin({ top: 8 })
+  }
+
+  // 搜索态：用原生 Search 替换顶部按钮，右侧保留关闭按钮。
+  @Builder
+  searchBar() {
+    Row({ space: 10 }) {
+      Search({ value: this.keyword, placeholder: '搜索站点或账号' })
+        .layoutWeight(1)
+        .height(44)
+        .borderRadius(22)
+        .backgroundColor($r('app.color.search_bg'))
+        .fontColor($r('app.color.text_primary'))
+        .placeholderColor($r('app.color.text_tertiary'))
+        .placeholderFont({ size: 14 })
+        .textFont({ size: 14 })
+        .defaultFocus(true)
+        .onChange((value: string) => {
+          this.keyword = value;
+          this.rebuild(Date.now());
+        })
+      this.glassIconButton($r('sys.symbol.xmark'), '关闭搜索', () => {
+        this.toggleSearch();
+      }, 44, 18)
+    }
+    .width('100%')
+    .height(44)
+    .padding({ left: 20, right: 20 })
+    .margin({ top: 8 })
+  }
+
+  // 底部两角：左下切换列表/卡片，右下添加。图标显示的是“点下去会切到的视图”。
+  @Builder
+  bottomBar() {
+    Row() {
+      if (this.viewMode === 'list') {
+        this.glassIconButton($r('sys.symbol.square_grid_2x2'), '切换到卡片视图', () => {
+          this.toggleView();
+        }, 52, 22)
+      } else {
+        this.glassIconButton($r('sys.symbol.list_bullet'), '切换到列表视图', () => {
+          this.toggleView();
+        }, 52, 22)
+      }
+      Blank()
+      this.addButton()
+    }
+    .width('100%')
+    .height(52)
+    .padding({ left: 20, right: 20 })
+    .margin({ bottom: 12 })
+  }
+
+  // 空库提示。
   @Builder
   emptyState() {
     Column({ space: 10 }) {
@@ -688,43 +938,13 @@ struct Index {
     .alignItems(HorizontalAlign.Center)
   }
 
+  /* #endregion */
+
+  /* #region build */
   build() {
-    Stack({ alignContent: Alignment.BottomEnd }) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 内容层：顶部/底部只留 padding，不放实色导航栏；列表自身滚动
       Column() {
-        Row() {
-          this.topIcon($r('app.media.ic_search'), () => {
-            this.showSearch = !this.showSearch;
-          })
-          Blank()
-          Row({ space: 0 }) {
-            this.segment($r('app.media.ic_list'), 'list')
-            this.segment($r('app.media.ic_grid'), 'grid')
-          }
-          .padding(3)
-          .backgroundColor($r('app.color.chip_bg'))
-          .borderRadius(13)
-          Blank()
-          this.topIcon($r('app.media.ic_settings'), () => {
-            router.pushUrl({ url: 'pages/Settings' });
-          })
-        }
-        .width('100%')
-        .height(64)
-        .padding({ left: 8, right: 8, top: 6 })
-
-        if (this.showSearch) {
-          TextInput({ placeholder: '搜索站点或账号', text: this.keyword })
-            .height(42)
-            .fontSize(14)
-            .backgroundColor($r('app.color.card_bg'))
-            .borderRadius(12)
-            .margin({ left: 20, right: 20, top: 2, bottom: 4 })
-            .onChange((value: string) => {
-              this.keyword = value;
-              this.rebuild(Date.now());
-            })
-        }
-
         if (this.timeWarning && !this.locked) {
           Row() {
             Text('系统未开启自动时间校准，验证码可能不正确')
@@ -734,7 +954,7 @@ struct Index {
           }
           .width('100%')
           .padding(10)
-          .margin({ left: 20, right: 20, top: 6 })
+          .margin({ left: 20, right: 20, bottom: 6 })
           .backgroundColor($r('app.color.danger_bg'))
           .borderRadius(12)
         }
@@ -743,7 +963,7 @@ struct Index {
           Text(this.errorText)
             .fontSize(12)
             .fontColor($r('app.color.danger'))
-            .padding({ left: 22, right: 22, top: 8 })
+            .padding({ left: 22, right: 22, top: 4, bottom: 4 })
         }
 
         if (this.loading) {
@@ -782,9 +1002,8 @@ struct Index {
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: 20, right: 20, top: 32, bottom: 96 })
+          .padding({ left: 20, right: 20 })
           .scrollBar(BarState.Off)
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         } else {
           Grid() {
             ForEach(this.items, (item: AccountItem) => {
@@ -807,31 +1026,29 @@ struct Index {
           .rowsGap(12)
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: 20, right: 20, top: 32, bottom: 96 })
+          .padding({ left: 20, right: 20 })
           .scrollBar(BarState.Off)
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         }
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('app.color.page_bg'))
+      .padding({ top: CONTENT_TOP_INSET, bottom: CONTENT_BOTTOM_INSET })
 
-      Row() {
-        Image($r('app.media.ic_plus'))
-          .width(26)
-          .height(26)
-          .fillColor(Color.White)
+      // 悬浮控件层：独立圆形按钮，没有整条背板；内容区域不会被遮挡
+      Column() {
+        if (this.showSearch) {
+          this.searchBar()
+        } else {
+          this.topBar()
+        }
+        Blank()
+        this.bottomBar()
       }
-      .width(58)
-      .height(58)
-      .justifyContent(FlexAlign.Center)
-      .backgroundColor($r('app.color.fab_bg'))
-      .borderRadius(29)
-      .margin({ right: 22, bottom: 34 })
-      .onClick(() => {
-        router.pushUrl({ url: 'pages/AddAccount' });
-      })
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
 
+      // 锁定层：盖住账号内容，仍保留页面背景；解锁按钮走系统认证
       if (this.locked) {
         Column()
           .width('100%')
@@ -858,9 +1075,11 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       }
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('app.color.page_bg'))
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    // .width('100%')
+    // .height('100%')
+    // .backgroundColor($r('app.color.page_bg'))
+    // .padding({ top: this.safeTop, bottom: this.safeBottom })
+    // .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
+  /* #endregion */
 }

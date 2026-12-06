@@ -1,3 +1,10 @@
+// 迁移助手页（当前 UI 不主动暴露；保留给以后需要时打开）
+//
+// 说明：Authy 不支持导出 TOTP，所以迁移只能逐站重绑。
+// 本页不做账号迁移，只帮用户记录“哪些站点已经重绑”和迁移前检查项。
+// 进度存 preferences，不上传、不联网。
+
+/* #region 导入 */
 import { router, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import {
@@ -12,10 +19,14 @@ import {
   siteGuide
 } from '../lib/migration';
 import { setWindowPrivacy } from '../lib/privacy';
+/* #endregion */
 
 @Entry
 @Component
 struct Migration {
+  /* #region 状态与生命周期 */
+  @StorageLink('safeTop') safeTop: number = 0;
+  @StorageLink('safeBottom') safeBottom: number = 0;
   @State sites: MigrationSite[] = [];
   @State preflight: PreflightItem[] = [];
   @State doneCount: number = 0;
@@ -35,6 +46,10 @@ struct Migration {
     return getContext(this) as common.UIAbilityContext;
   }
 
+  /* #endregion */
+
+  /* #region 数据操作 */
+  // 读取本地进度并合并到默认站点/检查项；读取失败按全部未完成展示。
   private async load(): Promise<void> {
     const sites: MigrationSite[] = defaultMigrationSites();
     const preflight: PreflightItem[] = defaultPreflightItems();
@@ -60,6 +75,7 @@ struct Migration {
     this.ready = true;
   }
 
+  // 重新统计已完成数量（站点 + 迁移前检查）。
   private refreshCounts(): void {
     let siteCount: number = 0;
     for (let i = 0; i < this.sites.length; i++) {
@@ -77,6 +93,7 @@ struct Migration {
     this.preflightDoneCount = preCount;
   }
 
+  // 按分类过滤站点，供分组渲染。
   private sitesOf(category: string): MigrationSite[] {
     const result: MigrationSite[] = [];
     for (let i = 0; i < this.sites.length; i++) {
@@ -87,6 +104,7 @@ struct Migration {
     return result;
   }
 
+  // 勾选/取消某个站点；使用新数组替换，保证 ArkUI 感知状态变化。
   private async toggleSiteByKey(key: string): Promise<void> {
     const sites: MigrationSite[] = [];
     for (let i = 0; i < this.sites.length; i++) {
@@ -112,6 +130,7 @@ struct Migration {
     }
   }
 
+  // 勾选/取消某个迁移前检查项。
   private async togglePreflightByKey(key: string): Promise<void> {
     const items: PreflightItem[] = [];
     for (let i = 0; i < this.preflight.length; i++) {
@@ -137,6 +156,7 @@ struct Migration {
     }
   }
 
+  // 展示某个站点的离线迁移步骤文案。
   private showGuide(site: MigrationSite): void {
     promptAction.showDialog({
       title: site.name + ' · 迁移步骤',
@@ -151,6 +171,7 @@ struct Migration {
     });
   }
 
+  // 重置勾选进度；只清迁移记录，不影响已迁移的账号。
   private resetProgress(): void {
     AlertDialog.show({
       title: '重置迁移进度',
@@ -196,6 +217,10 @@ struct Migration {
     promptAction.showToast({ message: '已重置' });
   }
 
+  /* #endregion */
+
+  /* #region UI 构建器 */
+  // 迁移前检查项行：点文字或圆圈都能切换。
   @Builder
   preflightRow(item: PreflightItem) {
     Row({ space: 10 }) {
@@ -222,6 +247,7 @@ struct Migration {
     .borderRadius(12)
   }
 
+  // 站点行：勾选完成状态 + “步骤”查看离线指引。
   @Builder
   siteRow(site: MigrationSite) {
     Row({ space: 10 }) {
@@ -256,8 +282,12 @@ struct Migration {
     .borderRadius(12)
   }
 
+  /* #endregion */
+
+  /* #region build */
   build() {
     Column() {
+      // 顶部返回栏
       Row() {
         Text('← 返回')
           .fontSize(15)
@@ -279,6 +309,7 @@ struct Migration {
 
       Scroll() {
         Column() {
+          // 说明卡片
           Column({ space: 8 }) {
             Text('Authy 不支持导出，迁移需要逐站重绑：')
               .fontSize(13)
@@ -296,6 +327,7 @@ struct Migration {
           .backgroundColor($r('app.color.info_bg'))
           .borderRadius(14)
 
+          // 迁移前检查清单
           Row() {
             Text('迁移前检查 ' + this.preflightDoneCount + ' / ' + this.preflight.length)
               .fontSize(13)
@@ -324,6 +356,7 @@ struct Migration {
             this.preflightRow(item);
           }, (item: PreflightItem) => item.key)
 
+          // 站点迁移清单 + 总进度条
           Row() {
             Text('站点迁移清单 ' + this.doneCount + ' / ' + this.sites.length)
               .fontSize(13)
@@ -355,6 +388,7 @@ struct Migration {
             .width('100%')
           }, (category: string) => category)
 
+          // 复用添加账号页的扫码入口处理 Google Authenticator 迁移码
           Button('扫码导入 Google Authenticator 迁移码')
             .width('100%')
             .height(44)
@@ -382,6 +416,8 @@ struct Migration {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
+    .padding({ top: this.safeTop, bottom: this.safeBottom })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
+  /* #endregion */
 }

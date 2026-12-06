@@ -2,6 +2,7 @@
  * 账号图标：按 issuer 匹配品牌色 + 首字母（离线，不联网抓取 Logo）。
  * 后续可扩展为内置图标包/自定义图标。
  */
+/** 按站点名匹配品牌色；匹配不到时用名称哈希从固定调色板取色（同名稳定）。 */
 export function issuerColor(issuer: string): string {
   const name: string = issuer.toLowerCase();
   if (name.indexOf('github') >= 0) {
@@ -69,6 +70,7 @@ export function issuerColor(issuer: string): string {
   return palette[hash % palette.length];
 }
 
+/** 取站点名首字符作为头像文字；空名称回退 '?'。 */
 export function issuerInitial(issuer: string): string {
   const trimmed: string = issuer.trim();
   if (trimmed.length === 0) {

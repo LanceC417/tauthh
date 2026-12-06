@@ -21,8 +21,32 @@
       "value": "#262A32"
     },
     {
+      "name": "search_bg",
+      "value": "#262A32"
+    },
+    {
       "name": "fab_bg",
       "value": "#4A5A78"
+    },
+    {
+      "name": "glass_top",
+      "value": "#D92A2D35"
+    },
+    {
+      "name": "glass_mid",
+      "value": "#803A3E48"
+    },
+    {
+      "name": "glass_bottom",
+      "value": "#B32A2D35"
+    },
+    {
+      "name": "glass_border",
+      "value": "#33FFFFFF"
+    },
+    {
+      "name": "glass_shadow",
+      "value": "#4D000000"
     },
     {
       "name": "text_primary",

@@ -26,6 +26,7 @@ function isAssetNotFound(err: BusinessError): boolean {
   return err.code === ERROR_ASSET_NOT_FOUND;
 }
 
+/** 包装 asset.query：空库的 24000002 统一当空数组，其他错误继续抛。 */
 async function safeQuery(query: asset.AssetMap): Promise<Array<asset.AssetMap>> {
   try {
     return await asset.query(query);
@@ -37,6 +38,7 @@ async function safeQuery(query: asset.AssetMap): Promise<Array<asset.AssetMap>> 
   }
 }
 
+/** 按 alias 单独取种子；列表页不会一次性把所有密钥读出来。 */
 async function querySecret(alias: string): Promise<Uint8Array | null> {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.ALIAS, utf8Encode(alias));
@@ -52,6 +54,10 @@ async function querySecret(alias: string): Promise<Uint8Array | null> {
   return rawSecret;
 }
 
+/**
+ * 读取全部账号：先只取属性中的元数据，再按 id 逐条取种子。
+ * 单条元数据损坏/种子缺失会跳过，不阻塞其他账号。最后按 sortOrder 排序。
+ */
 export async function loadAllAccounts(): Promise<StoredAccount[]> {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
@@ -86,6 +92,7 @@ export async function loadAllAccounts(): Promise<StoredAccount[]> {
   return accounts;
 }
 
+/** 新增账号：种子 + 元数据一起写入 Asset Store。 */
 export async function addAccount(account: StoredAccount): Promise<void> {
   const attrs: asset.AssetMap = new Map();
   attrs.set(asset.Tag.ALIAS, utf8Encode(account.record.id));
@@ -95,6 +102,7 @@ export async function addAccount(account: StoredAccount): Promise<void> {
   await asset.add(attrs);
 }
 
+/** 删除单个账号；不存在时视为成功。 */
 export async function deleteAccount(id: string): Promise<void> {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.ALIAS, utf8Encode(id));
@@ -108,6 +116,7 @@ export async function deleteAccount(id: string): Promise<void> {
   }
 }
 
+/** 按 alias 读取完整 StoredAccount（元数据 + 种子），更新/回滚时用。 */
 async function queryStoredAccount(alias: string): Promise<StoredAccount | null> {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.ALIAS, utf8Encode(alias));
@@ -158,6 +167,7 @@ export async function updateAccount(record: AccountRecord): Promise<void> {
   }
 }
 
+/** 统计账号数量（只查属性，不读种子）。 */
 export async function countAccounts(): Promise<number> {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
@@ -165,7 +175,7 @@ export async function countAccounts(): Promise<number> {
   return result.length;
 }
 
-/** 删除全部账号（仅清本机安全存储，不影响已导出的备份文件）。 */
+/** 删除全部账号（仅清本机安全存储，不影响已导出的备份文件）。单条失败继续删下一条。 */
 export async function deleteAllAccounts(): Promise<number> {
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);

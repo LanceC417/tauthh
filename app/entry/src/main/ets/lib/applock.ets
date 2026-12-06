@@ -7,11 +7,13 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 
 const AUTH_TIMEOUT_MS: number = 120000;
 
+/** 每次认证使用新的 32 字节随机 challenge，不复用。 */
 function randomChallenge(): Uint8Array {
   const random = cryptoFramework.createRandom();
   return random.generateRandomSync(32).data;
 }
 
+/** 设备是否至少有一种可用的 ATL3 认证方式（指纹/人脸/PIN）。 */
 export function isUserAuthAvailable(): boolean {
   const types: userAuth.UserAuthType[] = [
     userAuth.UserAuthType.FINGERPRINT,
@@ -29,6 +31,10 @@ export function isUserAuthAvailable(): boolean {
   return false;
 }
 
+/**
+ * 调用系统统一身份认证控件。
+ * 用 settled + 超时兜底，保证 Promise 一定会 resolve，不会卡在锁定页。
+ */
 export function authenticate(reason: string): Promise<boolean> {
   return new Promise<boolean>((resolve: (value: boolean) => void) => {
     let settled: boolean = false;

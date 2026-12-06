@@ -1,3 +1,13 @@
+// 添加账号页
+//
+// 两种入口：
+// 1. 扫码：申请相机权限 → 系统扫一扫 → 解析 otpauth://；
+// 2. 手动：输入站点/账号/Base32 密钥。
+//
+// 安全：手动密钥属于敏感内容，页面显示时跟随“禁止截屏”设置；
+// 页面隐藏时用 pageVisible 丢弃延迟的隐私回调，避免覆盖其他页面。
+
+/* #region 导入 */
 import { router, promptAction } from '@kit.ArkUI';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
@@ -13,21 +23,51 @@ import {
 } from '../lib/totp';
 import { addAccount, loadAllAccounts } from '../lib/storage';
 import { setWindowPrivacy } from '../lib/privacy';
+import { isScreenshotBlocked } from '../lib/settings';
+/* #endregion */
 
 @Entry
 @Component
 struct AddAccount {
+  /* #region 状态与生命周期 */
+  @StorageLink('safeTop') safeTop: number = 0;
+  @StorageLink('safeBottom') safeBottom: number = 0;
   @State mode: string = 'scan';
   @State issuer: string = '';
   @State account: string = '';
   @State secretText: string = '';
   @State errorText: string = '';
   @State busy: boolean = false;
+  private pageVisible: boolean = false;
 
   onPageShow(): void {
-    setWindowPrivacy(getContext(this), false);
+    this.pageVisible = true;
+    this.applyPrivacySetting();
   }
 
+  onPageHide(): void {
+    this.pageVisible = false;
+  }
+
+  // 手动输入密钥属于敏感内容：跟随「禁止截屏」设置
+  private async applyPrivacySetting(): Promise<void> {
+    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    let blocked: boolean = true;
+    try {
+      blocked = await isScreenshotBlocked(context);
+    } catch (err) {
+      blocked = true;
+    }
+    if (!this.pageVisible) {
+      return;
+    }
+    await setWindowPrivacy(context, blocked);
+  }
+
+  /* #endregion */
+
+  /* #region 数据操作 */
+  // 新建账号的默认参数：SHA1 / 6 位 / 30 秒 / TOTP；排序值用当前时间。
   private buildRecord(issuer: string, account: string): AccountRecord {
     const now: number = Date.now();
     const record: AccountRecord = {
@@ -46,6 +86,7 @@ struct AddAccount {
     return record;
   }
 
+  // 简单去重：issuer + account 完全相同视为已存在；读取失败时按“不存在”继续。
   private async existsAccount(issuer: string, account: string): Promise<boolean> {
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
@@ -60,6 +101,7 @@ struct AddAccount {
     return false;
   }
 
+  // 处理扫码结果：只接受 otpauth:// + TOTP；解析成功后写入 Asset Store。
   private async handleScanValue(value: string): Promise<void> {
     const text: string = value.trim();
     if (text.indexOf('otpauth://') !== 0) {
@@ -86,6 +128,7 @@ struct AddAccount {
     router.back();
   }
 
+  // 扫码入口：运行时申请相机权限，再调用系统扫一扫；用户取消不报错。
   private async scan(): Promise<void> {
     if (this.busy) {
       return;
@@ -115,6 +158,7 @@ struct AddAccount {
     }
   }
 
+  // 手动保存：校验名称/密钥 → Base32 解码 → 校验 OTP 参数 → 去重 → 写入。
   private async saveManual(): Promise<void> {
     if (this.busy) {
       return;
@@ -159,6 +203,10 @@ struct AddAccount {
     }
   }
 
+  /* #endregion */
+
+  /* #region UI 构建器 */
+  // 顶部栏：左侧关闭、居中标题、右侧占位，保证标题视觉居中。
   @Builder
   header(title: string) {
     Row() {
@@ -198,6 +246,7 @@ struct AddAccount {
       .textAlign(TextAlign.Start)
   }
 
+  // 扫码模式内容：说明 + 扫码按钮 + 切换手动输入。
   @Builder
   scanContent() {
     Column() {
@@ -264,6 +313,7 @@ struct AddAccount {
     .padding({ left: 20, right: 20 })
   }
 
+  // 手动模式内容：站点、账号、Base32 密钥三个输入框。
   @Builder
   manualContent() {
     Scroll() {
@@ -362,8 +412,12 @@ struct AddAccount {
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
   }
 
+  /* #endregion */
+
+  /* #region build */
   build() {
     Column() {
+      // 顶部标题 + 当前模式内容（扫码 / 手动）
       this.header('添加账号')
 
       if (this.mode === 'scan') {
@@ -375,6 +429,8 @@ struct AddAccount {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
+    .padding({ top: this.safeTop, bottom: this.safeBottom })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
+  /* #endregion */
 }

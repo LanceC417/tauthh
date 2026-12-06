@@ -1,3 +1,13 @@
+// 编辑账号页
+//
+// 职责：
+// 1. 读取账号元数据（种子单独保存在 secret 字段，不参与普通编辑）；
+// 2. 修改站点/账号并写回 Asset Store；
+// 3. 导出 otpauth 链接/二维码（二维码含密钥，显示期间强制防截屏）；
+// 4. 置顶/上移/下移（只改 sortOrder，自定义排序时生效）；
+// 5. 删除账号（二次确认）。
+
+/* #region 导入 */
 import { router, promptAction } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -10,10 +20,14 @@ import {
 import { loadAllAccounts, updateAccount, deleteAccount } from '../lib/storage';
 import { moveAccountToTop, moveAccountUp, moveAccountDown } from '../lib/reorder';
 import { setWindowPrivacy } from '../lib/privacy';
+/* #endregion */
 
 @Entry
 @Component
 struct EditAccount {
+  /* #region 状态与生命周期 */
+  @StorageLink('safeTop') safeTop: number = 0;
+  @StorageLink('safeBottom') safeBottom: number = 0;
   @State issuer: string = '';
   @State account: string = '';
   @State infoText: string = '';
@@ -46,6 +60,10 @@ struct EditAccount {
     setWindowPrivacy(getContext(this), this.showQr);
   }
 
+  /* #endregion */
+
+  /* #region 数据操作 */
+  // 通过 AppStorage 里的 authyh_editing_id 找到账号，填充表单和只读参数。
   private async load(): Promise<void> {
     const storedId: string | undefined = AppStorage.get<string>('authyh_editing_id');
     this.editingId = storedId !== undefined ? storedId : '';
@@ -85,6 +103,7 @@ struct EditAccount {
     this.loaded = true;
   }
 
+  // 保存：只更新元数据，sortOrder/createdAt 原样带回，避免覆盖排序和创建时间。
   private async save(): Promise<void> {
     if (this.editingId.length === 0 || this.busy) {
       return;
@@ -121,6 +140,7 @@ struct EditAccount {
     }
   }
 
+  // 用当前表单 + 原始种子拼出 otpauth:// 链接，供二维码/剪贴板使用。
   private buildExportUri(): string {
     const parsed: ParsedOtpAuth = {
       type: this.type,
@@ -136,6 +156,7 @@ struct EditAccount {
     return buildOtpAuthUri(parsed);
   }
 
+  // 复制 otpauth 链接（含密钥），提示用户谨慎分享。
   private async copyExportUri(): Promise<void> {
     try {
       const uri: string = this.buildExportUri();
@@ -150,11 +171,13 @@ struct EditAccount {
     }
   }
 
+  // 显示/收起二维码；@Watch 会同步切换窗口防截屏。
   private toggleQr(): void {
     this.exportUri = this.buildExportUri();
     this.showQr = !this.showQr;
   }
 
+  // 调整自定义顺序：top/up/down；调整后重新 load，避免保存时写回旧 sortOrder。
   private async doMove(action: string): Promise<void> {
     if (this.editingId.length === 0 || this.busy) {
       return;
@@ -178,6 +201,7 @@ struct EditAccount {
     }
   }
 
+  // 删除前确认；删除成功后返回首页并刷新。
   private confirmDelete(): void {
     if (this.editingId.length === 0) {
       return;
@@ -211,6 +235,10 @@ struct EditAccount {
     }
   }
 
+  /* #endregion */
+
+  /* #region UI 构建器 */
+  // 输入框上方的小标题。
   @Builder
   fieldLabel(text: string) {
     Text(text)
@@ -220,8 +248,12 @@ struct EditAccount {
       .textAlign(TextAlign.Start)
   }
 
+  /* #endregion */
+
+  /* #region build */
   build() {
     Column() {
+      // 顶部栏：关闭 + 标题
       Row() {
         Row() {
           Image($r('app.media.ic_close'))
@@ -263,6 +295,7 @@ struct EditAccount {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else {
+        // 可编辑区域：基础信息 → 保存 → 导出二维码 → 删除
         Scroll() {
           Column({ space: 12 }) {
             Column({ space: 14 }) {
@@ -323,6 +356,7 @@ struct EditAccount {
                 this.save();
               })
 
+            // 二维码/otpauth：含密钥，显示时整页强制防截屏
             Column({ space: 12 }) {
               Row() {
                 Column({ space: 2 }) {
@@ -371,6 +405,7 @@ struct EditAccount {
             .backgroundColor($r('app.color.card_bg'))
             .borderRadius(16)
 
+            // 删除入口单独放底部，避免误触
             Text('删除账号')
               .fontSize(14)
               .fontColor($r('app.color.danger'))
@@ -393,6 +428,8 @@ struct EditAccount {
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
+    .padding({ top: this.safeTop, bottom: this.safeBottom })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
+  /* #endregion */
 }

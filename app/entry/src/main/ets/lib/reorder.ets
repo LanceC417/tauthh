@@ -5,6 +5,7 @@
 import { AccountRecord, StoredAccount } from './totp';
 import { loadAllAccounts, updateAccount } from './storage';
 
+/** 复制 record 并替换 sortOrder（不改 id/seed）。 */
 function renumberRecord(record: AccountRecord, sortOrder: number): AccountRecord {
   const updated: AccountRecord = {
     id: record.id,
@@ -22,6 +23,7 @@ function renumberRecord(record: AccountRecord, sortOrder: number): AccountRecord
   return updated;
 }
 
+/** 把新顺序按 1000 递增写回；只更新 sortOrder 变化的账号。 */
 async function persistOrder(reordered: StoredAccount[]): Promise<void> {
   for (let i = 0; i < reordered.length; i++) {
     const record: AccountRecord = reordered[i].record;
@@ -32,6 +34,7 @@ async function persistOrder(reordered: StoredAccount[]): Promise<void> {
   }
 }
 
+/** 把 id 移到 targetIndex；越界自动夹到首尾，from==to 直接返回。 */
 async function moveTo(id: string, targetIndex: number): Promise<void> {
   const accounts: StoredAccount[] = await loadAllAccounts();
   let from: number = -1;
