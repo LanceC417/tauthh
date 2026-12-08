@@ -4,7 +4,7 @@
 检查项：
   1. 不允许出现网络相关权限（V1 零联网定位）
   2. 必需权限/隐私相关声明是否齐全
-  3. 系统备份开关、页面注册、表单卡片、bundle 信息
+  3. 系统备份开关、页面注册、静态扫码快捷方式、bundle 信息
   4. 主题色 base/dark 是否齐全（复用 check_theme 逻辑）
   5. 页面是否残留硬编码颜色（白名单外）
 用法：python3 tools/check_project.py
@@ -14,6 +14,8 @@ import json
 import re
 import sys
 from pathlib import Path
+
+from check_theme import theme_gaps
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
@@ -53,24 +55,38 @@ def main() -> int:
         check(page_file.exists(), f"页面文件缺失：{page}")
     check(len(pages) == len(set(pages)), "main_pages.json 存在重复页面")
 
-    # 5. 服务卡片
-    form_cfg = json.loads((ENTRY / "resources/base/profile/form_config.json").read_text())
-    for form in form_cfg["forms"]:
-        src = form["src"]
-        if src.startswith("./"):
-            src = src[2:]
-        else:
-            src = src.replace("ets/", "ets/", 1)
-        form_file = ENTRY / src
-        check(form_file.exists(), f"卡片文件缺失：{form['src']}")
-    check('"type": "form"' in module_json5, "module.json5 未注册 form 类型 ExtensionAbility")
-    check('ohos.extension.form' in module_json5, "module.json5 缺少 ohos.extension.form 元数据")
-    check('"resource": "$profile:form_config"' in module_json5, "module.json5 未引用 form_config")
+    # 5. 桌面只保留长按快捷方式，不注册服务卡片。
+    check(not (ENTRY / "resources/base/profile/form_config.json").exists(), "仍包含服务卡片配置")
+    check(not (ENTRY / "ets/formability").exists(), "仍包含服务卡片实现")
+    check("ohos.extension.form" not in module_json5, "仍注册服务卡片能力")
+    check('"name": "ohos.ability.shortcuts"' in module_json5, "未注册静态快捷方式")
+    check('"resource": "$profile:shortcuts_config"' in module_json5, "快捷方式 profile 未挂载")
+    shortcuts_path = ENTRY / "resources/base/profile/shortcuts_config.json"
+    check(shortcuts_path.exists(), "缺少静态扫码快捷方式配置")
+    if shortcuts_path.exists():
+        shortcuts = json.loads(shortcuts_path.read_text())["shortcuts"]
+        expected = {
+            "bundleName": "com.linksc.authyh", "moduleName": "entry",
+            "abilityName": "EntryAbility", "parameters": {"authyh_entry": "scan"}
+        }
+        check(len(shortcuts) == 1 and shortcuts[0].get("wants") == [expected],
+              "桌面快捷方式应仅包含真实的扫一扫入口")
+        check(len(shortcuts) == 1 and shortcuts[0].get("label") == "$string:launcher_scan" and
+              shortcuts[0].get("icon") == "$media:launcher_scan", "扫码入口资源不正确")
 
     # 6. bundle 信息
     app_json = (APP / "AppScope/app.json5").read_text()
     check('"bundleName": "com.linksc.authyh"' in app_json, "bundleName 不是 com.linksc.authyh")
     check('"label": "$string:app_name"' in app_json, "AppScope 缺少 label 引用")
+
+    # Fallback shown on devices where bundle info is unavailable must match packaging metadata.
+    settings_src = (ENTRY / "ets/pages/Settings.ets").read_text()
+    version = re.search(r'"versionName"\s*:\s*"([^"]+)"', app_json)
+    build = re.search(r'"versionCode"\s*:\s*(\d+)', app_json)
+    check(version is not None and f"appVersion: string = 'v{version.group(1)}';" in settings_src,
+          "关于页的备用版本号与 app.json5 不一致")
+    check(build is not None and f"appBuild: number = {build.group(1)};" in settings_src,
+          "诊断页的备用构建号与 app.json5 不一致")
 
     # 7. 核心文件存在
     for rel in ["lib/totp.ts", "lib/storage.ets", "lib/backup.ets", "lib/applock.ets",
@@ -78,16 +94,9 @@ def main() -> int:
         check((ENTRY / "ets" / rel).exists(), f"核心文件缺失：{rel}")
 
     # 8. 主题色一致性
-    base_colors = json.loads((ENTRY / "resources/base/element/color.json").read_text())
-    dark_colors = json.loads((ENTRY / "resources/dark/element/color.json").read_text())
-    base_names = {c["name"] for c in base_colors["color"]}
-    dark_names = {c["name"] for c in dark_colors["color"]}
-    used = set()
-    for file in (ENTRY / "ets").rglob("*.ets"):
-        for match in re.finditer(r"app\.color\.([A-Za-z0-9_]+)", file.read_text()):
-            used.add(match.group(1))
-    check(not (used - base_names), f"base 缺少主题色：{sorted(used - base_names)}")
-    check(not (used - dark_names), f"dark 缺少主题色：{sorted(used - dark_names)}")
+    _, missing_base, missing_dark = theme_gaps(ENTRY / "resources", ENTRY / "ets")
+    check(not missing_base, f"base 缺少主题色：{missing_base}")
+    check(not missing_dark, f"dark 缺少主题色：{missing_dark}")
 
     # 9. 页面硬编码颜色白名单
     allowed = {"#66000000", "#99000000"}

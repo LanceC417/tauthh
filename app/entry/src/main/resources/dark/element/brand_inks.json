@@ -1,0 +1,196 @@
+{
+  "color": [
+    {
+      "name": "brand_ink_tencentcloud",
+      "value": "#2B6FDF"
+    },
+    {
+      "name": "brand_ink_volcengine",
+      "value": "#1B67FF"
+    },
+    {
+      "name": "brand_ink_microsoft",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_anthropic",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_github",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_bitbucket",
+      "value": "#2D71D5"
+    },
+    {
+      "name": "brand_ink_gitee",
+      "value": "#CF3E43"
+    },
+    {
+      "name": "brand_ink_npm",
+      "value": "#CD4140"
+    },
+    {
+      "name": "brand_ink_pypi",
+      "value": "#3B78AB"
+    },
+    {
+      "name": "brand_ink_vercel",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_heroku",
+      "value": "#895FBE"
+    },
+    {
+      "name": "brand_ink_ubiquiti",
+      "value": "#2A72D1"
+    },
+    {
+      "name": "brand_ink_jetbrains",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_notion",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_slack",
+      "value": "#8A688B"
+    },
+    {
+      "name": "brand_ink_x",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_facebook",
+      "value": "#0B68FF"
+    },
+    {
+      "name": "brand_ink_linkedin",
+      "value": "#2275C8"
+    },
+    {
+      "name": "brand_ink_tiktok",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_dropbox",
+      "value": "#0B68FF"
+    },
+    {
+      "name": "brand_ink_trello",
+      "value": "#2D71D5"
+    },
+    {
+      "name": "brand_ink_atlassian",
+      "value": "#2D71D5"
+    },
+    {
+      "name": "brand_ink_jira",
+      "value": "#2D71D5"
+    },
+    {
+      "name": "brand_ink_paypal",
+      "value": "#5671B6"
+    },
+    {
+      "name": "brand_ink_kraken",
+      "value": "#7260DF"
+    },
+    {
+      "name": "brand_ink_wise",
+      "value": "#657957"
+    },
+    {
+      "name": "brand_ink_revolut",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_monzo",
+      "value": "#6B7484"
+    },
+    {
+      "name": "brand_ink_proton",
+      "value": "#7453FF"
+    },
+    {
+      "name": "brand_ink_yahoo",
+      "value": "#9150E0"
+    },
+    {
+      "name": "brand_ink_steam",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_epicgames",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_playstation",
+      "value": "#0774D2"
+    },
+    {
+      "name": "brand_ink_xbox",
+      "value": "#208520"
+    },
+    {
+      "name": "brand_ink_nintendo",
+      "value": "#E70618"
+    },
+    {
+      "name": "brand_ink_ubisoft",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_ea",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_roblox",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_mullvad",
+      "value": "#5B7693"
+    },
+    {
+      "name": "brand_ink_bitwarden",
+      "value": "#2F6EE0"
+    },
+    {
+      "name": "brand_ink_1password",
+      "value": "#286DE6"
+    },
+    {
+      "name": "brand_ink_lastpass",
+      "value": "#D53731"
+    },
+    {
+      "name": "brand_ink_dashlane",
+      "value": "#5D787D"
+    },
+    {
+      "name": "brand_ink_baidu",
+      "value": "#5D64E8"
+    },
+    {
+      "name": "brand_ink_huaweicloud",
+      "value": "#D43942"
+    },
+    {
+      "name": "brand_ink_v2ex",
+      "value": "#BCC2CB"
+    },
+    {
+      "name": "brand_ink_namesilo",
+      "value": "#657493"
+    },
+    {
+      "name": "brand_ink_hostinger",
+      "value": "#7C58E9"
+    }
+  ]
+}

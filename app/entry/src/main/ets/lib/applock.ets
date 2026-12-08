@@ -9,8 +9,15 @@ const AUTH_TIMEOUT_MS: number = 120000;
 
 /** 每次认证使用新的 32 字节随机 challenge，不复用。 */
 function randomChallenge(): Uint8Array {
-  const random = cryptoFramework.createRandom();
-  return random.generateRandomSync(32).data;
+  if (canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
+    try {
+      const random = cryptoFramework.createRandom();
+      return random.generateRandomSync(32).data;
+    } catch (err) {
+      throw err as Error;
+    }
+  }
+  throw new Error('设备不支持安全随机数');
 }
 
 /** 设备是否至少有一种可用的 ATL3 认证方式（指纹/人脸/PIN）。 */

@@ -13,20 +13,8 @@
       "value": "AuthyH"
     },
     {
-      "name": "AuthyFormAbility_label",
-      "value": "AuthyH 卡片"
-    },
-    {
-      "name": "AuthyFormAbility_desc",
-      "value": "快速打开 AuthyH 查看验证码"
-    },
-    {
-      "name": "card_display_name",
-      "value": "AuthyH 验证码"
-    },
-    {
-      "name": "card_desc",
-      "value": "点按打开 AuthyH 查看验证码"
+      "name": "launcher_scan",
+      "value": "扫一扫"
     }
   ]
 }

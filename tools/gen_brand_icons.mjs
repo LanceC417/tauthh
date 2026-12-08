@@ -13,11 +13,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import { brandInk, darkSvgVariant, parsePalette } from './brand_contrast.mjs';
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 const PROJECT = path.resolve(ROOT, '..');
 const CONFIG = path.join(ROOT, 'brand-config.json');
 const MEDIA = path.join(PROJECT, 'app/entry/src/main/resources/base/media');
+const DARK_MEDIA = path.join(PROJECT, 'app/entry/src/main/resources/dark/media');
+const BASE_INKS = path.join(MEDIA, '../element/brand_inks.json');
+const DARK_INKS = path.join(DARK_MEDIA, '../element/brand_inks.json');
 const OUT_ETS = path.join(PROJECT, 'app/entry/src/main/ets/lib/brandIcons.ets');
 const CHECK = process.argv.includes('--check');
 const FORCE = process.argv.includes('--force');
@@ -114,6 +118,47 @@ async function main() {
     for (const item of missing) console.error('  - ' + item);
     process.exit(1);
   }
+  const darkCard = parsePalette(path.join(DARK_MEDIA, '../element/color.json'), 'card_bg');
+  const baseInks = [];
+  const darkInks = [];
+  const expectedDarkMedia = new Set();
+  let invalidDarkAssets = false;
+  function syncAsset(file, body) {
+    const old = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (old === body) return;
+    if (CHECK) {
+      console.error('需重新生成品牌资源：' + path.relative(PROJECT, file));
+      invalidDarkAssets = true;
+    } else if (body === null) {
+      fs.rmSync(file);
+    } else {
+      fs.writeFileSync(file, body);
+    }
+  }
+  for (const brand of config) {
+    const name = 'brand_ink_' + brand.key;
+    baseInks.push({ name, value: brand.color });
+    if (brand.colored === true) {
+      const file = 'ic_brand_' + brand.key + '.svg';
+      const original = fs.readFileSync(path.join(MEDIA, file), 'utf8');
+      const dark = darkSvgVariant(original, darkCard);
+      if (dark !== original) {
+        expectedDarkMedia.add(file);
+        syncAsset(path.join(DARK_MEDIA, file), dark);
+      }
+    } else {
+      const dark = brandInk(brand.color, darkCard);
+      if (dark.toLowerCase() !== brand.color.toLowerCase()) darkInks.push({ name, value: dark });
+    }
+  }
+  for (const file of fs.readdirSync(DARK_MEDIA)) {
+    if (file.startsWith('ic_brand_') && file.endsWith('.svg') && !expectedDarkMedia.has(file)) {
+      syncAsset(path.join(DARK_MEDIA, file), null);
+    }
+  }
+  syncAsset(BASE_INKS, JSON.stringify({ color: baseInks }, null, 2) + '\n');
+  syncAsset(DARK_INKS, JSON.stringify({ color: darkInks }, null, 2) + '\n');
+  if (invalidDarkAssets) process.exit(1);
   if (CHECK) {
     console.log(`图标校验通过：${config.length} 个品牌资源齐全`);
     return;
@@ -126,14 +171,14 @@ async function main() {
   lines.push('');
   lines.push('export interface BrandBadge {');
   lines.push('  icon: Resource;');
-  lines.push('  color: string;');
+  lines.push('  color: Resource;');
   lines.push('  tint: boolean;');
   lines.push('}');
   lines.push('');
   lines.push('interface BrandRule {');
   lines.push('  tokens: string[];');
   lines.push('  icon: Resource;');
-  lines.push('  color: string;');
+  lines.push('  color: Resource;');
   lines.push('  tint: boolean;');
   lines.push('}');
   lines.push('');
@@ -142,7 +187,7 @@ async function main() {
     const tokens = [...new Set(brand.tokens.map(compactToken).filter((t) => t.length > 0))];
     const tokenList = tokens.map(etsString).join(', ');
     const tint = brand.colored === true ? 'false' : 'true';
-    lines.push(`  { tokens: [${tokenList}], icon: $r('app.media.ic_brand_${brand.key}'), color: ${etsString(brand.color)}, tint: ${tint} },`);
+    lines.push(`  { tokens: [${tokenList}], icon: $r('app.media.ic_brand_${brand.key}'), color: $r('app.color.brand_ink_${brand.key}'), tint: ${tint} },`);
   }
   lines.push('];');
   lines.push('');

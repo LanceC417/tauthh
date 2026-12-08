@@ -99,7 +99,11 @@ export async function addAccount(account: StoredAccount): Promise<void> {
   attrs.set(asset.Tag.SECRET, account.secret);
   attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
   attrs.set(asset.Tag.DATA_LABEL_CRITICAL_1, encodeMetadata(account.record));
-  await asset.add(attrs);
+  try {
+    await asset.add(attrs);
+  } catch (err) {
+    throw err as Error;
+  }
 }
 
 /** 删除单个账号；不存在时视为成功。 */
@@ -150,7 +154,11 @@ export async function updateAccount(record: AccountRecord): Promise<void> {
   }
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.ALIAS, utf8Encode(record.id));
-  await asset.remove(query);
+  try {
+    await asset.remove(query);
+  } catch (err) {
+    throw err as Error;
+  }
   const updated: StoredAccount = {
     record: record,
     secret: old.secret

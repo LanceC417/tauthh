@@ -2,11 +2,11 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#F2F3F5"
+      "value": "#F5F6F7"
     },
     {
       "name": "page_bg",
-      "value": "#F2F3F5"
+      "value": "#F5F6F7"
     },
     {
       "name": "card_bg",
@@ -27,6 +27,18 @@
     {
       "name": "fab_bg",
       "value": "#33415C"
+    },
+    {
+      "name": "view_segment_selected",
+      "value": "#E7E7E7"
+    },
+    {
+      "name": "fab_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "fab_icon",
+      "value": "#222222"
     },
     {
       "name": "glass_top",
@@ -103,6 +115,22 @@
     {
       "name": "progress_bg",
       "value": "#E4E7EC"
+    },
+    {
+      "name": "surface_fallback_top",
+      "value": "#D9F2F3F5"
+    },
+    {
+      "name": "surface_fallback_button",
+      "value": "#D9FFFFFF"
+    },
+    {
+      "name": "selection_bg",
+      "value": "#EAF1FF"
+    },
+    {
+      "name": "on_accent",
+      "value": "#FFFFFF"
     }
   ]
 }

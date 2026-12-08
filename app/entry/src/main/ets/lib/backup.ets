@@ -29,9 +29,16 @@ export function backupMinPasswordLength(): number {
 
 /** 生成密码学安全随机字节（salt / IV）。 */
 function randomBytes(length: number): Uint8Array {
-  const random = cryptoFramework.createRandom();
-  const blob: cryptoFramework.DataBlob = random.generateRandomSync(length);
-  return blob.data;
+  if (canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
+    try {
+      const random = cryptoFramework.createRandom();
+      const blob: cryptoFramework.DataBlob = random.generateRandomSync(length);
+      return blob.data;
+    } catch (err) {
+      throw err as Error;
+    }
+  }
+  throw new Error('设备不支持备份加密所需的系统能力');
 }
 
 /** 把 source 复制到 dest 的指定偏移。 */
@@ -84,46 +91,73 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
 
 /** PBKDF2-SHA256 派生 64 字节：前 32 字节 AES key，后 32 字节 HMAC key。 */
 async function deriveKeys(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
-  const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
-  const spec: cryptoFramework.PBKDF2Spec = {
-    algName: 'PBKDF2',
-    password: password,
-    salt: salt,
-    iterations: iterations,
-    keySize: 64
-  };
-  const result: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
-  return result.data;
+  if (canIUse('SystemCapability.Security.CryptoFramework.Kdf')) {
+    try {
+      const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
+      const spec: cryptoFramework.PBKDF2Spec = {
+        algName: 'PBKDF2',
+        password: password,
+        salt: salt,
+        iterations: iterations,
+        keySize: 64
+      };
+      const result: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
+      return result.data;
+    } catch (err) {
+      throw err as Error;
+    }
+  }
+  throw new Error('设备不支持备份加密所需的系统能力');
 }
 
 /** AES-256-CBC/PKCS7 加密。 */
 async function aesEncrypt(key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
-  const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
-  const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
-  const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
-  const params: cryptoFramework.IvParamsSpec = {
-    algName: 'IvParamsSpec',
-    iv: { data: iv }
-  };
-  await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, params);
-  const first: cryptoFramework.DataBlob = await cipher.update({ data: plaintext });
-  const last: cryptoFramework.DataBlob = await cipher.doFinal(null);
-  return concatBytes([first.data, last.data]);
+  if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
+    if (canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
+      try {
+        const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
+        const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
+        const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
+        const params: cryptoFramework.IvParamsSpec = {
+          algName: 'IvParamsSpec',
+          iv: { data: iv }
+        };
+        await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, params);
+        const first: cryptoFramework.DataBlob = await cipher.update({ data: plaintext });
+        const last: cryptoFramework.DataBlob = await cipher.doFinal(null);
+        return concatBytes([first.data, last.data]);
+      } catch (err) {
+        throw err as Error;
+      }
+    }
+    throw new Error('设备不支持备份加密所需的系统能力');
+  }
+  throw new Error('设备不支持备份加密所需的系统能力');
 }
 
 /** AES-256-CBC/PKCS7 解密。 */
 async function aesDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array> {
-  const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
-  const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
-  const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
-  const params: cryptoFramework.IvParamsSpec = {
-    algName: 'IvParamsSpec',
-    iv: { data: iv }
-  };
-  await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, params);
-  const first: cryptoFramework.DataBlob = await cipher.update({ data: ciphertext });
-  const last: cryptoFramework.DataBlob = await cipher.doFinal(null);
-  return concatBytes([first.data, last.data]);
+  if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
+    if (canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
+      try {
+        const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
+        const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
+        const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
+        const params: cryptoFramework.IvParamsSpec = {
+          algName: 'IvParamsSpec',
+          iv: { data: iv }
+        };
+        await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, params);
+        const first: cryptoFramework.DataBlob = await cipher.update({ data: ciphertext });
+        const last: cryptoFramework.DataBlob = await cipher.doFinal(null);
+        return concatBytes([first.data, last.data]);
+      } catch (err) {
+        throw err as Error;
+      }
+    }
+    throw new Error('设备不支持备份加密所需的系统能力');
+  }
+  throw new Error('设备不支持备份加密所需的系统能力');
 }
 
 /**

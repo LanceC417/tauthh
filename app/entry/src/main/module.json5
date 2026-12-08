@@ -41,13 +41,19 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "metadata": [
+          {
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
+          }
+        ],
         "skills": [
           {
             "entities": [
               "entity.system.home"
             ],
             "actions": [
-              "action.system.home"
+              "ohos.want.action.home"
             ]
           }
         ]
@@ -65,20 +71,6 @@
             "resource": "$profile:backup_config"
           }
         ],
-      },
-      {
-        "name": "AuthyFormAbility",
-        "srcEntry": "./ets/formability/AuthyFormAbility.ets",
-        "label": "$string:AuthyFormAbility_label",
-        "description": "$string:AuthyFormAbility_desc",
-        "type": "form",
-        "exported": false,
-        "metadata": [
-          {
-            "name": "ohos.extension.form",
-            "resource": "$profile:form_config"
-          }
-        ]
       }
     ]
   }

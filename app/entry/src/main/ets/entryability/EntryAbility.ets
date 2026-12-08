@@ -2,23 +2,97 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { resourceManager } from '@kit.LocalizationKit';
+import { getThemeMode, THEME_MODE_DARK, THEME_MODE_LIGHT } from '../lib/settings';
+import {
+  LAUNCHER_SCAN_ACTIVE, LAUNCHER_SCAN_HANDLING, LAUNCHER_SCAN_PARAM, LAUNCHER_SCAN_REQUEST, LAUNCHER_SCAN_VALUE, LAUNCHER_WINDOW_READY
+} from '../lib/launcherScan';
 
 const DOMAIN = 0x0000;
+const THEME_MODE_CHANGED_EVENT: string = 'authyhThemeModeChanged';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
+  private contentReady: boolean = false;
+  private foreground: boolean = false;
+  private requestedColorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+  private readonly onThemeModeChanged = (mode: ConfigurationConstant.ColorMode): void => {
+    this.requestedColorMode = mode;
+    if (this.mainWindow !== null) {
+      this.applySystemBarStyle(this.mainWindow);
+    }
+  };
 
   /** 应用创建：跟随系统深浅色，并给安全区默认值，避免首帧跳动。 */
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    // 跟随系统深浅色（页面颜色均已改为 app.color.* 主题资源）
-    this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    // 首帧先跟随系统深浅色（页面颜色均已改为 app.color.* 主题资源）；
+    // 用户保存的主题在 loadContent 之后由 applySavedColorMode 覆盖。
+    try {
+      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'setColorMode failed: %{public}s', JSON.stringify(error));
+    }
+    // 应用主动 setColorMode 时不保证有配置回调；设置页成功后显式同步当前窗口图标。
+    try {
+      this.context.eventHub.on(THEME_MODE_CHANGED_EVENT, this.onThemeModeChanged);
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'subscribe theme event failed: %{public}s', JSON.stringify(error));
+    }
     // 进入页面前先给安全区默认值，避免首帧跳动
     AppStorage.setOrCreate('safeTop', 0);
     AppStorage.setOrCreate('safeBottom', 0);
+    AppStorage.setOrCreate('safeLeft', 0);
+    AppStorage.setOrCreate('safeRight', 0);
+    AppStorage.setOrCreate('appWindowHeightPx', 0);
+    AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
+    AppStorage.setOrCreate(LAUNCHER_SCAN_HANDLING, false);
+    AppStorage.setOrCreate(LAUNCHER_WINDOW_READY, false);
+    this.receiveLauncherWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
   }
 
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.receiveLauncherWant(want);
+    this.returnToHomeForScan();
+  }
+
+  private receiveLauncherWant(want: Want): void {
+    const requested: boolean = want.parameters?.[LAUNCHER_SCAN_PARAM] === LAUNCHER_SCAN_VALUE;
+    if (!requested) {
+      AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
+    } else if (AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) !== true &&
+      AppStorage.get<boolean>(LAUNCHER_SCAN_HANDLING) !== true) {
+      AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, true);
+    }
+  }
+
+  private returnToHomeForScan(): void {
+    if (!this.contentReady || !this.foreground || this.mainWindow === null ||
+      AppStorage.get<boolean>(LAUNCHER_SCAN_REQUEST) !== true ||
+      AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) === true) {
+      return;
+    }
+    try {
+      const appRouter = this.mainWindow.getUIContext().getRouter();
+      if (appRouter.getState().index > 1) {
+        appRouter.back({ url: 'pages/Index' });
+      }
+    } catch (error) {
+      AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
+      hilog.warn(DOMAIN, 'testTag', 'Unable to dispatch launcher scan');
+    }
+  }
+
+  private updateWindowReady(): void {
+    AppStorage.setOrCreate(LAUNCHER_WINDOW_READY, this.contentReady && this.foreground);
+  }
+
   onDestroy(): void {
+    try {
+      this.context.eventHub.off(THEME_MODE_CHANGED_EVENT, this.onThemeModeChanged);
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'unsubscribe theme event failed: %{public}s', JSON.stringify(error));
+    }
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
   }
 
@@ -43,24 +117,22 @@ export default class EntryAbility extends UIAbility {
       if (mainWindow !== null) {
         this.readInsets(mainWindow);
       }
+      // 页面内容就绪后再套用用户保存的主题，避免首帧与目标主题不一致。
+      this.applySavedColorMode();
+      this.contentReady = true;
+      this.updateWindowReady();
+      this.returnToHomeForScan();
       hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
     });
   }
 
   onConfigurationUpdated(config: Configuration): void {
-    // 系统深浅色切换后，同步系统栏图标颜色与安全区
+    // 跟随系统时使用当前回调参数，避免读取落后一轮的 context.config。
+    // 强制主题则由应用选择优先，不让系统配置回调覆盖它。
     if (this.mainWindow !== null) {
-      this.applySystemBarStyle(this.mainWindow);
+      this.applySystemBarStyle(this.mainWindow, config.colorMode);
       this.readInsets(this.mainWindow);
-      return;
     }
-    window.getLastWindow(this.context).then((mainWindow: window.Window) => {
-      this.mainWindow = mainWindow;
-      this.applySystemBarStyle(mainWindow);
-      this.readInsets(mainWindow);
-    }).catch((error: BusinessError) => {
-      hilog.error(DOMAIN, 'testTag', 'getLastWindow failed: %{public}s', JSON.stringify(error));
-    });
   }
 
   /**
@@ -69,9 +141,19 @@ export default class EntryAbility extends UIAbility {
    * 而不是一条实色背板把内容挤小。
    */
   private enterFullScreen(win: window.Window): void {
-    win.setWindowLayoutFullScreen(true).catch((error: BusinessError) => {
-      hilog.warn(DOMAIN, 'testTag', 'setWindowLayoutFullScreen failed: %{public}s', JSON.stringify(error));
-    });
+    if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+      // SDK 设备矩阵：可穿戴设备从 API 23 支持此 Promise 接口。
+      if (deviceInfo.deviceType !== 'wearable' || deviceInfo.sdkApiVersion >= 23) {
+        try {
+          win.setWindowLayoutFullScreen(true).catch((error: BusinessError) => {
+            hilog.warn(DOMAIN, 'testTag', 'setWindowLayoutFullScreen failed: %{public}s', JSON.stringify(error));
+          });
+        } catch (error) {
+          hilog.warn(DOMAIN, 'testTag', 'setWindowLayoutFullScreen unavailable: %{public}s',
+            JSON.stringify(error));
+        }
+      }
+    }
     this.applySystemBarStyle(win);
     this.readInsets(win);
     try {
@@ -81,27 +163,93 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.warn(DOMAIN, 'testTag', 'avoidAreaChange failed: %{public}s', JSON.stringify(error));
     }
+    try {
+      AppStorage.setOrCreate('appWindowHeightPx', win.getWindowProperties().windowRect.height);
+      win.on('windowSizeChange', (size: window.Size) => {
+        AppStorage.setOrCreate('appWindowHeightPx', size.height);
+      });
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'windowSizeChange failed: %{public}s', JSON.stringify(error));
+    }
   }
 
-  /** 系统栏改为透明，内容延伸到状态栏/手势条下方；图标颜色跟随深浅色。 */
-  private applySystemBarStyle(win: window.Window): void {
-    // 2in1 / PC 形态没有系统状态栏，直接跳过
-    if (deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_2IN1) {
-      return;
-    }
-    const isDark: boolean = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    const contentColor: string = isDark ? '#FFFFFF' : '#000000';
-    win.setWindowSystemBarProperties({
-      statusBarColor: '#00000000',
-      statusBarContentColor: contentColor,
-      navigationBarColor: '#00000000',
-      navigationBarContentColor: contentColor
+  /** 读取持久化的主题并应用；默认跟随系统。 */
+  private applySavedColorMode(): void {
+    getThemeMode(this.context).then((mode: string) => {
+      let colorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+      if (mode === THEME_MODE_DARK) {
+        colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      } else if (mode === THEME_MODE_LIGHT) {
+        colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+      }
+      try {
+        this.context.getApplicationContext().setColorMode(colorMode);
+        this.requestedColorMode = colorMode;
+      } catch (error) {
+        hilog.warn(DOMAIN, 'testTag', 'apply color mode failed: %{public}s', JSON.stringify(error));
+      }
+      // 主题变了，系统栏图标颜色要跟着重算，保证在新的页面底色上可读。
+      if (this.mainWindow !== null) {
+        this.applySystemBarStyle(this.mainWindow);
+      }
     }).catch((error: BusinessError) => {
-      hilog.error(DOMAIN, 'testTag', 'setWindowSystemBarProperties failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'testTag', 'read theme mode failed: %{public}s', JSON.stringify(error));
     });
   }
 
-  /** 安全区（px → vp）写进 AppStorage，页面按 insets 让位。 */
+  private systemUsesDarkColors(configuredMode?: ConfigurationConstant.ColorMode): boolean {
+    if (configuredMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK) {
+      return true;
+    }
+    if (configuredMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT) {
+      return false;
+    }
+    // 取消应用覆盖时读系统资源而不是旧的应用配置，尤其是反向切换后立即返回跟随系统。
+    try {
+      const mode: resourceManager.ColorMode = resourceManager.getSysResourceManager()
+        .getConfigurationSync().colorMode;
+      return mode === resourceManager.ColorMode.DARK;
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'read system color mode failed: %{public}s', JSON.stringify(error));
+      return this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    }
+  }
+
+  /** 系统栏改为透明，内容延伸到状态栏/手势条下方；图标颜色跟随深浅色。 */
+  private applySystemBarStyle(win: window.Window, configuredMode?: ConfigurationConstant.ColorMode): void {
+    // SDK 不支持在 2in1 / PC 使用这项系统栏样式接口。
+    if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+      if (deviceInfo.deviceType !== '2in1') {
+        try {
+          const isDark: boolean = this.requestedColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
+            ? this.systemUsesDarkColors(configuredMode)
+            : this.requestedColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+          const contentColor: string = isDark ? '#FFFFFF' : '#000000';
+          win.setWindowSystemBarProperties({
+            statusBarColor: '#00000000',
+            statusBarContentColor: contentColor,
+            navigationBarColor: '#00000000',
+            navigationBarContentColor: contentColor
+          }).catch((error: BusinessError) => {
+            hilog.error(DOMAIN, 'testTag', 'setWindowSystemBarProperties failed: %{public}s', JSON.stringify(error));
+          });
+        } catch (error) {
+          hilog.warn(DOMAIN, 'testTag', 'setWindowSystemBarProperties unavailable: %{public}s',
+            JSON.stringify(error));
+        }
+      }
+    }
+  }
+
+  /**
+   * 安全区（px → vp）写进 AppStorage，页面按 insets 让位。
+   *
+   * 首页使用全屏 + 顶部材质背板，必须同时避开：
+   * - TYPE_SYSTEM：状态栏 / 三键导航；
+   * - TYPE_CUTOUT：刘海、挖孔、灵动岛；
+   * - TYPE_NAVIGATION_INDICATOR：底部手势条。
+   * 取各方向的并集（max），避免多个避让区重叠时重复留白。
+   */
   private readInsets(win: window.Window): void {
     let density: number = 1;
     try {
@@ -110,31 +258,82 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.warn(DOMAIN, 'testTag', 'getDefaultDisplaySync failed: %{public}s', JSON.stringify(error));
     }
+
+    let topPx: number = 0;
+    let bottomPx: number = 0;
+    let leftPx: number = 0;
+    let rightPx: number = 0;
+    let observed: boolean = false;
+
     try {
-      const top: number = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
-      AppStorage.setOrCreate('safeTop', top / density);
+      const system: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      topPx = Math.max(topPx, system.topRect.height);
+      bottomPx = Math.max(bottomPx, system.bottomRect.height);
+      leftPx = Math.max(leftPx, system.leftRect.width);
+      rightPx = Math.max(rightPx, system.rightRect.width);
+      observed = true;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'top inset failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'testTag', 'system inset failed: %{public}s', JSON.stringify(error));
     }
+
     try {
-      const bottom: number =
-        win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height;
-      AppStorage.setOrCreate('safeBottom', bottom / density);
+      const cutout: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+      topPx = Math.max(topPx, cutout.topRect.height);
+      bottomPx = Math.max(bottomPx, cutout.bottomRect.height);
+      leftPx = Math.max(leftPx, cutout.leftRect.width);
+      rightPx = Math.max(rightPx, cutout.rightRect.width);
+      observed = true;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'bottom inset failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'testTag', 'cutout inset failed: %{public}s', JSON.stringify(error));
     }
+
+    try {
+      const indicator: window.AvoidArea =
+        win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      bottomPx = Math.max(bottomPx, indicator.bottomRect.height);
+      leftPx = Math.max(leftPx, indicator.leftRect.width);
+      rightPx = Math.max(rightPx, indicator.rightRect.width);
+      observed = true;
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'navigation indicator inset failed: %{public}s', JSON.stringify(error));
+    }
+
+    if (!observed) {
+      return;
+    }
+    AppStorage.setOrCreate('safeTop', topPx / density);
+    AppStorage.setOrCreate('safeBottom', bottomPx / density);
+    AppStorage.setOrCreate('safeLeft', leftPx / density);
+    AppStorage.setOrCreate('safeRight', rightPx / density);
   }
 
   onWindowStageDestroy(): void {
+    this.contentReady = false;
+    this.updateWindowReady();
+    AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
+    AppStorage.setOrCreate(LAUNCHER_SCAN_HANDLING, false);
+    AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
     this.mainWindow = null;
+    AppStorage.setOrCreate('appWindowHeightPx', 0);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onForeground(): void {
+    this.foreground = true;
+    this.updateWindowReady();
+    this.returnToHomeForScan();
+    if (this.mainWindow !== null) {
+      this.applySystemBarStyle(this.mainWindow);
+    }
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
+    this.foreground = false;
+    this.updateWindowReady();
+    if (AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) !== true) {
+      AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
+    }
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }

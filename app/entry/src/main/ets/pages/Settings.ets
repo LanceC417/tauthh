@@ -1,21 +1,21 @@
 // 设置页
 //
 // 页面职责：
-// 1. 账号备份 / 恢复（加密备份，默认写入 Download 下应用目录）；
+// 1. 备份：导出加密备份、从备份恢复、上次备份时间；
 // 2. 安全：禁止截屏开关、应用锁；
-// 3. 排序方式：按应用分组 / 按名称 / 自定义顺序；
-// 4. 清除账号、版本与设备信息。
+// 3. 关于：版本与运行信息。
 //
 // 阅读提示：
 // - 备份密码只用于本次加密，不落盘；
 // - “禁止截屏”只影响验证码页；设置页没有验证码，始终允许截图；
-// - 备份目录只在第一次导出时创建，之后复用 preferences 里的 URI。
+// - 备份目录不在设置里展示：导出时固定写入「下载/AuthyH」，第一次导出时创建，之后复用 preferences 里的 URI；
+// - 排序方式已从设置移除（首页固定按应用分组）；「清除所有账号」入口已移除。
 
 /* #region 导入 */
-import { router, promptAction } from '@kit.ArkUI';
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import {
   AccountRecord,
   OtpConfig,
@@ -25,30 +25,159 @@ import {
   generateTOTP
 } from '../lib/totp';
 import { deviceHmac } from '../lib/hmac';
-import { loadAllAccounts, addAccount, deleteAllAccounts } from '../lib/storage';
+import { loadAllAccounts, addAccount } from '../lib/storage';
 import { encryptBackup, decryptBackup, backupMinPasswordLength } from '../lib/backup';
 import { saveBackupFile, pickBackupFile } from '../lib/backupFile';
-import { saveBackupToDefaultDir, backupDirLabel } from '../lib/backupDir';
+import { saveBackupToDefaultDir } from '../lib/backupDir';
 import { authenticate, isUserAuthAvailable } from '../lib/applock';
 import {
   isAppLockEnabled,
   setAppLockEnabled,
   setLastBackupAt,
   getLastBackupAt,
-  getSortMode,
-  setSortMode,
   isScreenshotBlocked,
   setScreenshotBlocked,
-  getBackupDirUri,
-  normalizeSortMode,
-  sortModeLabel,
-  SORT_MODE_ISSUER,
-  SORT_MODE_NAME,
-  SORT_MODE_CUSTOM
+  getThemeMode,
+  setThemeMode,
+  normalizeThemeMode,
+  themeModeLabel,
+  THEME_MODE_SYSTEM,
+  THEME_MODE_LIGHT,
+  THEME_MODE_DARK
 } from '../lib/settings';
 import { isAutoTimeEnabled } from '../lib/timecheck';
 import { setWindowPrivacy } from '../lib/privacy';
+import { showPopupAlert, showPopupToast, titleBarMaterial, dialogMaterial } from '../lib/popupMaterial';
 /* #endregion */
+
+/* #region 备份密码弹窗 */
+// 密码弹窗回传给设置页的校验结果：
+// - message 非空：弹窗内显示这条错误文案并保持打开（文案沿用原浮层）；
+// - clearInput：是否清空已输入的密码。长度不足时保留原文，解密失败时清空，与原行为一致。
+interface PasswordSubmitResult {
+  message: string;
+  clearInput: boolean;
+}
+
+// 备份密码弹窗：官方 @CustomDialog + CustomDialogController（居中模态），替代原来的 Stack 浮层。
+// - 密码用 @Link 绑定设置页的 passwordInput：取消 / 返回键 / 离开页面时设置页能确定性地清空临时密码；
+// - 密码只在本轮调用里流转，不落盘、不打日志；
+// - 背景交给官方容器：API 26+ 由 systemMaterial 接管，老系统走系统默认模态背景。
+@CustomDialog
+struct BackupPasswordDialog {
+  controller: CustomDialogController
+  // 'export' = 设置备份密码；'import' = 输入备份密码。打开期间不变。
+  mode: string = 'export'
+  // 由设置页注入：校验 / 解密后返回结果。
+  submit: (password: string) => Promise<PasswordSubmitResult> = (): Promise<PasswordSubmitResult> => {
+    const pass: PasswordSubmitResult = { message: '', clearInput: true };
+    return Promise.resolve(pass);
+  }
+  // 取消按钮点击时通知设置页清理待处理数据。
+  onCancel: () => void = () => {
+  }
+  @Link input: string
+  @State error: string = ''
+  @State submitting: boolean = false
+
+  aboutToAppear(): void {
+    // 每次打开都从空输入、空错误开始，绝不残留上一次输入的密码。
+    this.input = '';
+    this.error = '';
+    this.submitting = false;
+  }
+
+  // 取消：清空临时密码 + 通知设置页清理待处理数据，再关闭弹窗。
+  private handleCancel(): void {
+    this.input = '';
+    this.error = '';
+    this.onCancel();
+    this.controller.close();
+  }
+
+  private async handleConfirm(): Promise<void> {
+    if (this.submitting) {
+      return;
+    }
+    this.submitting = true;
+    this.error = '';
+    try {
+      const result: PasswordSubmitResult = await this.submit(this.input);
+      if (result.clearInput) {
+        this.input = '';
+      }
+      if (result.message.length > 0) {
+        this.error = result.message;
+        return;
+      }
+      this.controller.close();
+    } catch (err) {
+      // 设置页的 submit 已兜底所有异常；这里只保证弹窗不会卡在「提交中」。
+      this.input = '';
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text(this.mode === 'export' ? '设置备份密码' : '输入备份密码')
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+      Text('备份文件会用这个密码加密，至少 ' + backupMinPasswordLength() + ' 位。忘记密码将无法恢复备份。')
+        .fontSize(12)
+        .fontColor($r('app.color.text_tertiary'))
+        .textAlign(TextAlign.Center)
+      TextInput({ placeholder: '备份密码', text: this.input })
+        .type(InputType.Password)
+        .height(44)
+        .fontSize(15)
+        .backgroundColor($r('app.color.input_bg'))
+        .fontColor($r('app.color.text_primary'))
+        .onChange((value: string) => {
+          this.input = value;
+          this.error = '';
+        })
+      if (this.error.length > 0) {
+        Text(this.error)
+          .fontSize(12)
+          .fontColor($r('app.color.danger'))
+      }
+      Row() {
+        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.handleCancel();
+          })
+        Divider()
+          .vertical(true)
+          .strokeWidth(0.5)
+          .height(20)
+          .color($r('app.color.text_tertiary'))
+          .opacity(0.35)
+          .hitTestBehavior(HitTestMode.None)
+        Button('确定', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.submitting)
+          .onClick(() => {
+            this.handleConfirm();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(20)
+  }
+}
+/* #endregion */
+
+// 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
+const DESTINATION_NAME: string = 'SettingsContent';
 
 @Entry
 @Component
@@ -59,30 +188,176 @@ struct Settings {
   @StorageLink('safeBottom') safeBottom: number = 0;
   @State busy: boolean = false;
   @State statusText: string = '';
-  @State showPassword: boolean = false;
+  // 临时备份密码：只存在于本次弹窗会话，取消 / 返回键 / 离开页面时一律清空。
   @State passwordInput: string = '';
-  @State passwordMode: string = '';
   @State appLockEnabled: boolean = false;
   // 禁止截屏：默认开启；设置页本身不拦截截图，方便反馈问题
   @State screenshotBlocked: boolean = true;
-  @State sortMode: string = SORT_MODE_ISSUER;
+  // Fallback is checked against the manifest by tools/check_project.py.
+  @State appVersion: string = 'v0.5.5';
+  private appBuild: number = 1000043;
   @State lastBackupText: string = '尚未备份';
   @State autoTimeOn: boolean = true;
-  @State passwordError: string = '';
-  @State backupDirText: string = '下载/AuthyH（首次备份时自动创建）';
+  @State themeMode: string = THEME_MODE_SYSTEM;
   @State diagText: string = '正在读取设备信息…';
+  // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
+  private pathStack: NavPathStack = new NavPathStack();
+  private destinationPushed: boolean = false;
+  // 关闭只执行一次：官方返回键与系统返回键可能同时触发，避免连退两层。
+  private closing: boolean = false;
+  // 标题栏选项只构建一次：材质参数重复创建会触发系统重算。
+  private titleBarOptions: NavigationTitleOptions = {
+    backgroundColor: $r('app.color.page_bg')
+  };
+  private titleTextModifier: TextModifier = new TextModifier();
   private pendingBackup: Uint8Array | null = null;
   private pendingRestored: StoredAccount[] = [];
+  // 密码已通过校验、正在走后续流程（导出 / 二次确认）：此时关闭弹窗不能清掉待确认数据。
+  private passwordAccepted: boolean = false;
+  // 备份密码弹窗控制器：导出 / 导入各一个。CustomDialog 的构造参数不支持动态更新，
+  // 所以模式（标题与提交逻辑）必须固定在构造时，不能靠一个控制器切换。
+  // 注意：builder 必须直接写在 new CustomDialogController({...}) 里。
+  // 官方编译期只在这个规范位置把 @CustomDialog 结构体调用改写成 new；一旦挪进辅助函数，
+  // 就退化成裸类调用，运行时直接抛 “class constructor cannot be called without new”。
+  private exportDialog: CustomDialogController = new CustomDialogController({
+    builder: BackupPasswordDialog({
+      mode: 'export',
+      input: this.passwordInput,
+      submit: (password: string): Promise<PasswordSubmitResult> => {
+        return this.submitExportPassword(password);
+      },
+      onCancel: () => {
+        this.wipePasswordSession();
+      }
+    }),
+    alignment: DialogAlignment.Center,
+    width: '86%',
+    maskColor: '#66000000',
+    autoCancel: true,
+    // 返回键 / 点遮罩 / Esc 关闭时：清空临时密码与待处理数据。
+    // 已通过校验的关闭（提交成功）不能清，否则待确认的恢复数据会丢，二次确认弹不出来。
+    cancel: () => {
+      if (this.passwordAccepted) {
+        return;
+      }
+      this.wipePasswordSession();
+    },
+    // 只有解密成功才会留下待恢复数据：等密码弹窗完全消失再弹二次确认，避免两个弹窗叠在一起。
+    onDidDisappear: () => {
+      this.passwordAccepted = false;
+      if (this.pendingRestored.length > 0) {
+        this.showRestoreConfirm(this.pendingRestored.length);
+      }
+    },
+    // API 26+ 官方沉浸式材质；老系统 / 不支持材质的设备返回 undefined，退化为系统普通模态弹窗。
+    systemMaterial: this.passwordDialogMaterial()
+  });
+  private importDialog: CustomDialogController = new CustomDialogController({
+    builder: BackupPasswordDialog({
+      mode: 'import',
+      input: this.passwordInput,
+      submit: (password: string): Promise<PasswordSubmitResult> => {
+        return this.submitImportPassword(password);
+      },
+      onCancel: () => {
+        this.wipePasswordSession();
+      }
+    }),
+    alignment: DialogAlignment.Center,
+    width: '86%',
+    maskColor: '#66000000',
+    autoCancel: true,
+    cancel: () => {
+      if (this.passwordAccepted) {
+        return;
+      }
+      this.wipePasswordSession();
+    },
+    onDidDisappear: () => {
+      this.passwordAccepted = false;
+      if (this.pendingRestored.length > 0) {
+        this.showRestoreConfirm(this.pendingRestored.length);
+      }
+    },
+    systemMaterial: this.passwordDialogMaterial()
+  });
   /* #endregion */
 
   /* #region 初始化与基础工具 */
   aboutToAppear(): void {
+    this.titleTextModifier.fontSize(24);
+    this.titleTextModifier.fontWeight(FontWeight.Bold);
+    this.titleTextModifier.fontColor($r('app.color.text_primary'));
+    this.titleBarOptions.mainTitleModifier = this.titleTextModifier;
+    // 标题栏起始内边距 12vp，与其它二级 / 三级页保持一致。
+    this.titleBarOptions.paddingStart = LengthMetrics.vp(12);
+    this.applyTitleMaterial();
+    try {
+      const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
+      );
+      if (info.versionName.length > 0) {
+        this.appVersion = 'v' + info.versionName;
+        this.appBuild = info.versionCode;
+      }
+    } catch (err) {
+      hilog.warn(0x0000, 'authyh', 'current bundle version unavailable');
+    }
     this.loadSettings();
   }
 
   onPageShow(): void {
     // 设置页没有验证码，始终允许截图（方便用户反馈问题）；验证码页由「禁止截屏」开关控制
-    setWindowPrivacy(getContext(this), false);
+    setWindowPrivacy(this.appContext(), false);
+    this.ensureDestination();
+  }
+
+  // 系统返回键：与官方返回键走同一出口。
+  onBackPress(): boolean {
+    this.closePage();
+    return true;
+  }
+
+  // 把页面内容压入本地路由栈（幂等）。官方文档不建议在 aboutToAppear 里做栈操作。
+  private ensureDestination(): void {
+    if (this.destinationPushed || this.pathStack.size() > 0) {
+      return;
+    }
+    try {
+      this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
+      this.destinationPushed = true;
+    } catch (err) {
+      hilog.error(0x0000, 'authyh', 'push settings destination failed: %{public}s', (err as Error).message);
+    }
+  }
+
+  // 统一关闭出口：官方返回键与系统返回键都走这里。
+  private closePage(): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    this.getUIContext().getRouter().back();
+  }
+
+  // API 26+：给官方返回键背板挂沉浸光感（标题栏材质生效范围＝返回键背板、menu 背板）。
+  private applyTitleMaterial(): void {
+    this.titleBarOptions.systemMaterial = titleBarMaterial();
+  }
+
+  aboutToDisappear(): void {
+    // 官方弹窗不会随页面自动关闭：离开页面时手动收起，并清空临时密码与待处理数据。
+    try {
+      this.exportDialog.close();
+    } catch (err) {
+      // 未打开时关闭无副作用；异常不影响页面销毁。
+    }
+    try {
+      this.importDialog.close();
+    } catch (err) {
+      // 同上。
+    }
+    this.wipePasswordSession();
   }
 
   private pad2(value: number): string {
@@ -102,14 +377,14 @@ struct Settings {
   private async loadSettings(): Promise<void> {
     this.autoTimeOn = isAutoTimeEnabled();
     try {
+      this.themeMode = await getThemeMode(this.appContext());
+    } catch (err) {
+      this.themeMode = THEME_MODE_SYSTEM;
+    }
+    try {
       this.appLockEnabled = await isAppLockEnabled(this.appContext());
     } catch (err) {
       this.appLockEnabled = false;
-    }
-    try {
-      this.sortMode = normalizeSortMode(await getSortMode(this.appContext()));
-    } catch (err) {
-      this.sortMode = SORT_MODE_ISSUER;
     }
     try {
       this.screenshotBlocked = await isScreenshotBlocked(this.appContext());
@@ -123,59 +398,13 @@ struct Settings {
       this.lastBackupText = '尚未备份';
     }
     try {
-      const dirUri: string = await getBackupDirUri(this.appContext());
-      this.backupDirText = dirUri.length > 0 ? backupDirLabel(dirUri) : '下载/AuthyH（首次备份时自动创建）';
-    } catch (err) {
-      this.backupDirText = '下载/AuthyH（首次备份时自动创建）';
-    }
-    try {
       const count: number = (await loadAllAccounts()).length;
       this.diagText = '设备：' + deviceInfo.productModel + ' · ' + deviceInfo.osFullName
         + ' · API ' + deviceInfo.sdkApiVersion + '\n账号：' + count
-        + ' 个 · 应用版本 0.5.3（com.linksc.authyh）';
+        + ' 个 · 应用版本 ' + this.appVersion + '（构建 ' + this.appBuild + '）';
     } catch (err) {
       this.diagText = '设备信息读取失败：' + (err as Error).message;
     }
-  }
-
-  // 排序方式：归一化后落盘；首页下次 onPageShow 会重新读取。
-  private async chooseSortMode(mode: string): Promise<void> {
-    const normalized: string = normalizeSortMode(mode);
-    this.sortMode = normalized;
-    try {
-      await setSortMode(this.appContext(), normalized);
-      this.statusText = '排序已改为' + sortModeLabel(normalized);
-    } catch (err) {
-      this.statusText = '保存排序设置失败：' + (err as Error).message;
-    }
-  }
-
-  private sortOptions(): Array<SelectOption> {
-    const options: Array<SelectOption> = [];
-    options.push({ value: '按应用分组' });
-    options.push({ value: '按名称' });
-    options.push({ value: '自定义顺序' });
-    return options;
-  }
-
-  private sortIndex(): number {
-    if (this.sortMode === SORT_MODE_NAME) {
-      return 1;
-    }
-    if (this.sortMode === SORT_MODE_CUSTOM) {
-      return 2;
-    }
-    return 0;
-  }
-
-  private sortModeAt(index: number): string {
-    if (index === 1) {
-      return SORT_MODE_NAME;
-    }
-    if (index === 2) {
-      return SORT_MODE_CUSTOM;
-    }
-    return SORT_MODE_ISSUER;
   }
 
   /* #endregion */
@@ -190,7 +419,7 @@ struct Settings {
       return;
     }
     this.screenshotBlocked = true;
-    AlertDialog.show({
+    showPopupAlert(this.getUIContext(), {
       title: '开启禁止截屏？',
       message: '开启后，验证码页面会拦截截屏和录屏，防止验证码被截图泄露。二维码页面始终强制禁止截屏。',
       primaryButton: {
@@ -210,11 +439,11 @@ struct Settings {
   }
 
   // 落盘禁止截屏设置；失败时回滚 UI 状态。
+  // 成功后不再写状态提示（开关本身就是反馈），只保留失败提示。
   private async persistScreenshot(enabled: boolean): Promise<void> {
     try {
       await setScreenshotBlocked(this.appContext(), enabled);
       this.screenshotBlocked = enabled;
-      this.statusText = enabled ? '已开启禁止截屏（返回首页生效）' : '已关闭禁止截屏';
     } catch (err) {
       this.screenshotBlocked = !enabled;
       this.statusText = '保存设置失败，请重试';
@@ -247,7 +476,7 @@ struct Settings {
   }
 
   private appContext(): common.UIAbilityContext {
-    return getContext(this) as common.UIAbilityContext;
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
   // 用 RFC 6238 官方向量自检 HMAC/TOTP 链路（当前未在 UI 暴露，保留给调试）。
@@ -286,32 +515,52 @@ struct Settings {
     if (this.busy) {
       return;
     }
-    this.passwordInput = '';
-    this.passwordError = '';
-    this.passwordMode = 'export';
-    this.showPassword = true;
+    this.wipePasswordSession();
     this.statusText = '';
+    this.exportDialog.open();
+  }
+
+  // 密码弹窗材质：API 26+ 返回官方沉浸式材质；老系统 / 不支持材质的设备返回 undefined。
+  private passwordDialogMaterial(): SystemUiMaterial | undefined {
+    return dialogMaterial();
+  }
+
+  // 清空本次密码会话：临时密码 + 待处理的备份文件与已解密账号。
+  // 取消、返回键 / 遮罩、离开页面都会走这里；解密成功后的正常流程不调用，保留待确认数据。
+  private wipePasswordSession(): void {
+    this.passwordInput = '';
+    this.pendingBackup = null;
+    this.pendingRestored = [];
+    this.passwordAccepted = false;
+  }
+
+  // 导出密码提交：先做长度校验（不过关就把文案交回弹窗，弹窗保持打开），通过后立即开始导出。
+  private submitExportPassword(password: string): Promise<PasswordSubmitResult> {
+    if (password.length < backupMinPasswordLength()) {
+      const invalid: PasswordSubmitResult = {
+        message: '备份密码至少 ' + backupMinPasswordLength() + ' 位',
+        clearInput: false
+      };
+      return Promise.resolve(invalid);
+    }
+    this.passwordAccepted = true;
+    this.doExport(password);
+    const accepted: PasswordSubmitResult = { message: '', clearInput: true };
+    return Promise.resolve(accepted);
   }
 
   // 导出流程：读取账号 → 加密 → 写入默认目录（Download 下应用目录）。
   // 默认目录不可用时回退系统“另存为”选择器，保证备份能完成。
-  private async doExport(): Promise<void> {
-    if (this.passwordInput.length < backupMinPasswordLength()) {
-      this.passwordError = '备份密码至少 ' + backupMinPasswordLength() + ' 位';
-      return;
-    }
-    this.passwordError = '';
+  private async doExport(password: string): Promise<void> {
     this.busy = true;
-    this.showPassword = false;
     this.statusText = '正在加密备份…';
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
-      const data: Uint8Array = await encryptBackup(this.passwordInput, accounts);
+      const data: Uint8Array = await encryptBackup(password, accounts);
       let savedPath: string = '';
       try {
         // 自动选择默认目录「下载/AuthyH」；目录只在第一次导出时创建
         const result = await saveBackupToDefaultDir(this.appContext(), data);
-        this.backupDirText = backupDirLabel(result.dirUri);
         savedPath = result.displayPath;
       } catch (dirErr) {
         // 默认目录不可用时退回系统文件选择器，避免备份流程完全失败
@@ -322,7 +571,7 @@ struct Settings {
       await setLastBackupAt(this.appContext(), Date.now());
       this.lastBackupText = this.formatTime(Date.now());
       this.statusText = '备份已保存到 ' + savedPath + '。请把文件另存到电脑或网盘。';
-      promptAction.showToast({ message: '备份已导出' });
+      showPopupToast(this.getUIContext(), '备份已导出');
     } catch (err) {
       const message: string = (err as Error).message;
       if (message.indexOf('取消') >= 0 || message.indexOf('取消保存') >= 0) {
@@ -343,13 +592,11 @@ struct Settings {
     }
     this.busy = true;
     this.statusText = '';
-    this.passwordError = '';
+    this.wipePasswordSession();
     try {
       const bytes: Uint8Array = await pickBackupFile(this.appContext());
       this.pendingBackup = bytes;
-      this.passwordInput = '';
-      this.passwordMode = 'import';
-      this.showPassword = true;
+      this.importDialog.open();
     } catch (err) {
       const message: string = (err as Error).message;
       if (message.indexOf('未选择') < 0) {
@@ -360,29 +607,37 @@ struct Settings {
     }
   }
 
-  // 解密备份；密码错误或文件损坏时留在弹窗让用户重试。
-  private async doImport(): Promise<void> {
+  // 导入密码提交：解密成功才关闭弹窗并保留待确认数据；失败时把文案交回弹窗，弹窗保持打开让用户重试。
+  private async submitImportPassword(password: string): Promise<PasswordSubmitResult> {
     if (this.pendingBackup === null) {
-      return;
+      this.passwordAccepted = true;
+      const nothing: PasswordSubmitResult = { message: '', clearInput: true };
+      return nothing;
     }
     const bytes: Uint8Array = this.pendingBackup;
     this.busy = true;
-    this.showPassword = false;
-    this.passwordError = '';
     this.statusText = '正在解密备份…';
     try {
-      const restored: StoredAccount[] = await decryptBackup(this.passwordInput, bytes);
+      const restored: StoredAccount[] = await decryptBackup(password, bytes);
       if (restored.length === 0) {
         this.statusText = '备份中没有账号';
         this.pendingBackup = null;
-        return;
+        this.passwordAccepted = true;
+        const empty: PasswordSubmitResult = { message: '', clearInput: true };
+        return empty;
       }
+      // 解密成功：保留 pendingBackup / pendingRestored，交给已有的二次确认弹窗。
       this.pendingRestored = restored;
-      this.showRestoreConfirm(restored.length);
+      this.passwordAccepted = true;
+      const ok: PasswordSubmitResult = { message: '', clearInput: true };
+      return ok;
     } catch (err) {
       this.statusText = '恢复失败，请重试';
-      this.passwordError = '密码错误或文件已损坏，请重试';
-      this.showPassword = true;
+      const failed: PasswordSubmitResult = {
+        message: '密码错误或文件已损坏，请重试',
+        clearInput: true
+      };
+      return failed;
     } finally {
       this.busy = false;
       this.passwordInput = '';
@@ -391,7 +646,7 @@ struct Settings {
 
   // 恢复前确认：说明会跳过已存在账号，避免重复恢复产生重复条目。
   private showRestoreConfirm(count: number): void {
-    AlertDialog.show({
+    showPopupAlert(this.getUIContext(), {
       title: '恢复备份',
       message: '备份包含 ' + count + ' 个账号。确认恢复到本机？已存在的账号会自动跳过。',
       primaryButton: {
@@ -408,40 +663,6 @@ struct Settings {
         }
       }
     });
-  }
-
-  // 清除所有账号：高风险操作，必须二次确认。
-  private confirmDeleteAll(): void {
-    AlertDialog.show({
-      title: '清除所有账号',
-      message: '将删除本机全部验证码账号，此操作不可撤销。',
-      primaryButton: {
-        value: '取消',
-        action: () => {
-        }
-      },
-      secondaryButton: {
-        value: '删除',
-        fontColor: $r('app.color.danger'),
-        action: () => {
-          this.deleteAll();
-        }
-      }
-    });
-  }
-
-  // 调用存储层删除全部账号；不影响已导出的备份文件。
-  private async deleteAll(): Promise<void> {
-    this.busy = true;
-    try {
-      const removed: number = await deleteAllAccounts();
-      this.statusText = '已删除 ' + removed + ' 个账号';
-      promptAction.showToast({ message: '已删除 ' + removed + ' 个账号' });
-    } catch (err) {
-      this.statusText = '删除失败，请重试';
-    } finally {
-      this.busy = false;
-    }
   }
 
   // 真正恢复：逐条 addAccount。
@@ -512,7 +733,7 @@ struct Settings {
         suffix = suffix + '，失败 ' + failed + ' 个';
       }
       this.statusText = '已恢复 ' + imported + ' 个账号' + suffix;
-      promptAction.showToast({ message: '已恢复 ' + imported + ' 个账号' + suffix });
+      showPopupToast(this.getUIContext(), '已恢复 ' + imported + ' 个账号' + suffix);
     } catch (err) {
       this.statusText = '恢复失败：' + (err as Error).message;
     } finally {
@@ -525,7 +746,7 @@ struct Settings {
   /* #endregion */
 
   /* #region UI 构建器 */
-  // 分组标题（账号备份 / 安全 / 排序 / 其他 / 关于）。
+  // 分组标题（备份 / 安全 / 关于）。
   @Builder
   sectionLabel(label: string) {
     Text(label)
@@ -595,6 +816,70 @@ struct Settings {
     .padding({ left: 16, right: 16 })
   }
 
+  // 主题行：跟随系统 / 浅色 / 深色三选一；点选后立即落盘并通过官方 setColorMode 生效。
+  @Builder
+  themeRow() {
+    Column({ space: 8 }) {
+      Text('主题')
+        .fontSize(15)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+      Text('默认跟随系统；切换后立即生效并记住选择。')
+        .fontSize(12)
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+      Row({ space: 8 }) {
+        this.themeChip(THEME_MODE_SYSTEM, themeModeLabel(THEME_MODE_SYSTEM))
+        this.themeChip(THEME_MODE_LIGHT, themeModeLabel(THEME_MODE_LIGHT))
+        this.themeChip(THEME_MODE_DARK, themeModeLabel(THEME_MODE_DARK))
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+  }
+
+  @Builder
+  themeChip(mode: string, label: string) {
+    Text(label)
+      .fontSize(13)
+      .fontColor(this.themeMode === mode ? $r('app.color.on_accent') : $r('app.color.text_primary'))
+      .backgroundColor(this.themeMode === mode ? $r('app.color.accent') : $r('app.color.chip_bg'))
+      .borderRadius(16)
+      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+      .layoutWeight(1)
+      .textAlign(TextAlign.Center)
+      .onClick(() => {
+        this.selectTheme(mode);
+      })
+  }
+
+  // 切换主题：先落盘，再通过官方 ApplicationContext.setColorMode 立即生效（不需要重启）。
+  private async selectTheme(mode: string): Promise<void> {
+    const normalized: string = normalizeThemeMode(mode);
+    if (normalized === this.themeMode) {
+      return;
+    }
+    this.themeMode = normalized;
+    try {
+      await setThemeMode(this.appContext(), normalized);
+    } catch (err) {
+      this.statusText = '保存主题设置失败，请重试';
+    }
+    let colorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+    if (normalized === THEME_MODE_DARK) {
+      colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    } else if (normalized === THEME_MODE_LIGHT) {
+      colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+    }
+    try {
+      this.appContext().getApplicationContext().setColorMode(colorMode);
+      this.appContext().eventHub.emit('authyhThemeModeChanged', colorMode);
+    } catch (err) {
+      this.statusText = '切换主题失败，请重试';
+    }
+  }
+
   // 禁止截屏行：直接读取 screenshotBlocked，取消确认时开关能回滚。
   @Builder
   screenshotRow() {
@@ -660,99 +945,25 @@ struct Settings {
     .padding({ left: 16, right: 16 })
   }
 
-  // 默认备份目录：带文件夹图标；未导出前显示“首次备份时自动创建”。
-  @Builder
-  backupDirRow() {
-    Row({ space: 10 }) {
-      SymbolGlyph($r('sys.symbol.folder_fill'))
-        .fontSize(20)
-        .fontColor([$r('app.color.accent')])
-        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-      Column({ space: 2 }) {
-        Text('备份目录')
-          .fontSize(15)
-          .fontColor($r('app.color.text_primary'))
-        Text(this.backupDirText)
-          .fontSize(12)
-          .fontColor($r('app.color.text_tertiary'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-  }
-
-  // 排序方式：原生 Select，三个选项与 settings.ets 的 normalizeSortMode 对应。
-  @Builder
-  sortRow() {
-    Row() {
-      Text('排序方式')
-        .fontSize(15)
-        .fontColor($r('app.color.text_primary'))
-        .layoutWeight(1)
-      Select(this.sortOptions())
-        .selected(this.sortIndex())
-        .value(sortModeLabel(this.sortMode))
-        .font({ size: 13 })
-        .fontColor($r('app.color.text_secondary'))
-        .selectedOptionFont({ size: 13 })
-        .optionFont({ size: 13 })
-        .onSelect((index: number, value: string) => {
-          this.chooseSortMode(this.sortModeAt(index));
-        })
-    }
-    .width('100%')
-    .height(58)
-    .padding({ left: 16, right: 12 })
-  }
-
   /* #endregion */
 
   /* #region build */
-  build() {
-    Stack() {
-      // 正常设置内容：顶部返回栏 + 可滚动分组
-      Column() {
-        Row({ space: 4 }) {
-          Row() {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(22)
-              .fontColor([$r('app.color.text_primary')])
-              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-          }
-          .width(44)
-          .height(44)
-          .borderRadius(22)
-          .justifyContent(FlexAlign.Center)
-          .onClick(() => {
-            router.back();
-          })
-          .accessibilityText('返回')
-          Text('设置')
-            .fontSize(24)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-          Blank()
-        }
-        .width('100%')
-        .height(56)
-        .padding({ left: 12, right: 20 })
-
+  // 页面内容放进 NavDestination：官方返回键（左箭头 + 沉浸光感背板）才有确定性的拦截点。
+  // 只接 name：navDestination 的回调类型是 (name, param)，少参数函数可赋值；ArkTS 不支持 unknown 类型声明。
+  @Builder
+  destinationBuilder(name: string) {
+    if (name === DESTINATION_NAME) {
+      NavDestination() {
         Scroll() {
           Column() {
-            // 账号备份：导出、恢复、默认目录、上次备份时间
-            this.sectionLabel('账号备份')
+            // 备份：导出、恢复、上次备份时间（备份目录不展示，导出时固定写入「下载/AuthyH」）
+            this.sectionLabel('备份')
             Column() {
               this.backupActionRow()
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
               this.actionRow('从备份恢复', false, () => {
                 this.startImport();
               })
-              Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
-              this.backupDirRow()
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
               this.lastBackupRow()
             }
@@ -779,21 +990,10 @@ struct Settings {
             .backgroundColor($r('app.color.card_bg'))
             .borderRadius(16)
 
-            // 排序：默认按应用分组；也可以按名称或保留自定义顺序
-            this.sectionLabel('排序')
+            // 外观：主题（跟随系统 / 浅色 / 深色）
+            this.sectionLabel('外观')
             Column() {
-              this.sortRow()
-            }
-            .width('100%')
-            .backgroundColor($r('app.color.card_bg'))
-            .borderRadius(16)
-
-            // 其他：高风险操作单独分组
-            this.sectionLabel('其他')
-            Column() {
-              this.actionRow('清除所有账号', true, () => {
-                this.confirmDeleteAll();
-              })
+              this.themeRow()
             }
             .width('100%')
             .backgroundColor($r('app.color.card_bg'))
@@ -802,94 +1002,53 @@ struct Settings {
             // 关于：版本与运行信息
             this.sectionLabel('关于')
             Column() {
-              this.staticRow('版本', '0.5.3')
-              this.staticRow('技术栈', 'ArkTS · HarmonyOS')
-              this.staticRow('数据存储', '仅保存在本机')
-              this.staticRow('网络', '不联网')
+              this.staticRow('版本号', this.appVersion)
+              this.staticRow('技术栈', 'ArkTS · ArkUI')
+              this.staticRow('数据与网络', '仅本机不联网')
             }
             .width('100%')
             .backgroundColor($r('app.color.card_bg'))
             .borderRadius(16)
 
-            Blank()
-              .height(40)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: 20, right: 20, bottom: 20 })
+          // 唯一的底部避让在滚动内容里，确保最后一行可滚到手势区上方。
+          .padding({ left: 20, right: 20, bottom: this.safeBottom + 12 })
         }
-        .layoutWeight(1)
+        .width('100%')
+        .height('100%')
         .scrollBar(BarState.Off)
       }
-      .width('100%')
-      .height('100%')
+      .title('设置', this.titleBarOptions)
+      .hideBackButton(false)
+      .onBackPressed(() => {
+        this.closePage();
+        return true;
+      })
+      .backgroundColor($r('app.color.page_bg'))
+    }
+  }
 
-      // 密码弹窗：半透明遮罩 + 输入框；取消时清理 pending 数据
-      if (this.showPassword) {
+  build() {
+    Column() {
+      // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
+      Navigation(this.pathStack) {
         Column()
           .width('100%')
           .height('100%')
-          .backgroundColor('#66000000')
-        Column({ space: 12 }) {
-          Text(this.passwordMode === 'export' ? '设置备份密码' : '输入备份密码')
-            .fontSize(17)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-          Text('备份文件会用这个密码加密，至少 ' + backupMinPasswordLength() + ' 位。忘记密码将无法恢复备份。')
-            .fontSize(12)
-            .fontColor($r('app.color.text_tertiary'))
-            .textAlign(TextAlign.Center)
-          TextInput({ placeholder: '备份密码', text: this.passwordInput })
-            .type(InputType.Password)
-            .height(44)
-            .fontSize(15)
-            .backgroundColor($r('app.color.input_bg'))
-            .fontColor($r('app.color.text_primary'))
-            .onChange((value: string) => {
-              this.passwordInput = value;
-              this.passwordError = '';
-            })
-          if (this.passwordError.length > 0) {
-            Text(this.passwordError)
-              .fontSize(12)
-              .fontColor($r('app.color.danger'))
-          }
-          Row({ space: 12 }) {
-            Button('取消')
-              .layoutWeight(1)
-              .height(42)
-              .backgroundColor($r('app.color.chip_bg'))
-              .fontColor($r('app.color.text_primary'))
-              .onClick(() => {
-                this.showPassword = false;
-                this.passwordInput = '';
-                this.passwordError = '';
-                this.pendingBackup = null;
-                this.pendingRestored = [];
-              })
-            Button('确定')
-              .layoutWeight(1)
-              .height(42)
-              .onClick(() => {
-                if (this.passwordMode === 'export') {
-                  this.doExport();
-                } else {
-                  this.doImport();
-                }
-              })
-          }
-          .width('100%')
-        }
-        .width('86%')
-        .padding(20)
-        .backgroundColor($r('app.color.card_bg'))
-        .borderRadius(18)
       }
+      .navDestination(this.destinationBuilder)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .mode(NavigationMode.Stack)
+      .width('100%')
+      .height('100%')
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
-    .padding({ top: this.safeTop, bottom: this.safeBottom })
+    .padding({ top: this.safeTop })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
   /* #endregion */

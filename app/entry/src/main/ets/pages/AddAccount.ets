@@ -4,12 +4,22 @@
 // 1. 扫码：申请相机权限 → 系统扫一扫 → 解析 otpauth://；
 // 2. 手动：输入站点/账号/Base32 密钥。
 //
+// 顶部关闭（官方控件，不是自绘按钮）：
+// - 页面内容放在 NavDestination 里，标题栏由系统渲染，关闭控件就是官方返回键，图标换成 X；
+// - API 26 起通过 NavigationTitleOptions.systemMaterial 给返回键背板挂沉浸光感；
+//   API 20~25 或设备不支持时保持系统默认标题栏，不调用任何 26 API；
+// - 官方返回键（onBackPressed）与系统返回键（onBackPress）都收口到 closePage()，整页只有一个关闭控件；
+// - 根 Navigation 不设标题且 hideBackButton(true)：官方文档明确此时不显示标题栏，不会出现第二个返回键。
+//
 // 安全：手动密钥属于敏感内容，页面显示时跟随“禁止截屏”设置；
 // 页面隐藏时用 pageVisible 丢弃延迟的隐私回调，避免覆盖其他页面。
 
 /* #region 导入 */
-import { router, promptAction } from '@kit.ArkUI';
+import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { LAUNCHER_SCAN_ACTIVE, LauncherScanRoute } from '../lib/launcherScan';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import {
   AccountRecord,
@@ -24,7 +34,12 @@ import {
 import { addAccount, loadAllAccounts } from '../lib/storage';
 import { setWindowPrivacy } from '../lib/privacy';
 import { isScreenshotBlocked } from '../lib/settings';
+import { showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
 /* #endregion */
+
+// 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
+const DESTINATION_NAME: string = 'AddAccountContent';
+const NATIVE_SCAN_CANCELED: number = 1000500002;
 
 @Entry
 @Component
@@ -38,20 +53,66 @@ struct AddAccount {
   @State secretText: string = '';
   @State errorText: string = '';
   @State busy: boolean = false;
+  @State quickScanOpening: boolean = false;
+  private fromLauncher: boolean = false;
+  private autoScanStarted: boolean = false;
   private pageVisible: boolean = false;
+  // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
+  private pathStack: NavPathStack = new NavPathStack();
+  private destinationPushed: boolean = false;
+  // 关闭只执行一次：官方返回键、系统返回键、保存成功可能同时触发，避免连退两层。
+  private closing: boolean = false;
+  // 标题栏选项只构建一次：材质参数重复创建会触发系统重算。
+  private titleBarOptions: NavigationTitleOptions = {
+    backgroundColor: $r('app.color.page_bg')
+  };
+  // 标题文字样式：沿用原页面标题（18fp 加粗、主题主色），只改字体不改布局。
+  // 属性在 aboutToAppear 里逐项设置：链式调用的返回类型是 Attribute 基类，直接赋给 Modifier 字段会类型不匹配。
+  private titleTextModifier: TextModifier = new TextModifier();
+
+  aboutToAppear(): void {
+    try {
+      const params: LauncherScanRoute = this.getUIContext().getRouter().getParams() as LauncherScanRoute;
+      this.fromLauncher = AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) === true && params?.launcherScan === true;
+      this.quickScanOpening = this.fromLauncher;
+    } catch (err) {
+      this.fromLauncher = false;
+    }
+    this.titleTextModifier.fontSize(18);
+    this.titleTextModifier.fontWeight(FontWeight.Bold);
+    this.titleTextModifier.fontColor($r('app.color.text_primary'));
+    this.titleBarOptions.mainTitleModifier = this.titleTextModifier;
+    // 标题栏起始内边距 12vp：与设置页标题栏左内边距保持一致（官方 paddingStart 仅在显示返回键 + 非自定义标题时生效）。
+    this.titleBarOptions.paddingStart = LengthMetrics.vp(12);
+    this.applyTitleMaterial();
+  }
 
   onPageShow(): void {
     this.pageVisible = true;
     this.applyPrivacySetting();
+    this.ensureDestination();
+  }
+
+  aboutToDisappear(): void {
+    this.closing = true;
+    if (this.fromLauncher) {
+      AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
+    }
   }
 
   onPageHide(): void {
     this.pageVisible = false;
   }
 
+  // 系统返回键：与官方返回键走同一出口，直接关闭整个页面。
+  onBackPress(): boolean {
+    this.closePage();
+    return true;
+  }
+
   // 手动输入密钥属于敏感内容：跟随「禁止截屏」设置
   private async applyPrivacySetting(): Promise<void> {
-    const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     let blocked: boolean = true;
     try {
       blocked = await isScreenshotBlocked(context);
@@ -62,6 +123,35 @@ struct AddAccount {
       return;
     }
     await setWindowPrivacy(context, blocked);
+  }
+
+  // API 26+：给官方返回键背板挂沉浸光感（标题栏材质生效范围＝返回键背板、menu 背板）。
+  // API 20~25 / 设备不支持：保持系统默认标题栏，绝不因为装饰效果影响添加账号主流程。
+  private applyTitleMaterial(): void {
+    this.titleBarOptions.systemMaterial = titleBarMaterial();
+  }
+
+  // 把页面内容压入本地路由栈（幂等）。
+  // 官方文档不建议在 aboutToAppear 里做栈操作（页面尚未构建完成），所以放在 onPageShow。
+  private ensureDestination(): void {
+    if (this.destinationPushed || this.pathStack.size() > 0) {
+      return;
+    }
+    try {
+      this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
+      this.destinationPushed = true;
+    } catch (err) {
+      hilog.error(0x0000, 'authyh', 'push add-account destination failed: %{public}s', (err as Error).message);
+    }
+  }
+
+  // 统一关闭出口：官方返回键、系统返回键、扫码/保存成功都走这里。
+  private closePage(): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    this.getUIContext().getRouter().back();
   }
 
   /* #endregion */
@@ -124,8 +214,8 @@ struct AddAccount {
     };
     await addAccount(stored);
     const name: string = parsed.issuer.length > 0 ? parsed.issuer : parsed.account;
-    promptAction.showToast({ message: '已添加 ' + name });
-    router.back();
+    showPopupToast(this.getUIContext(), '已添加 ' + name);
+    this.closePage();
   }
 
   // 扫码入口：运行时申请相机权限，再调用系统扫一扫；用户取消不报错。
@@ -136,26 +226,48 @@ struct AddAccount {
     this.busy = true;
     this.errorText = '';
     try {
-      const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-      const atManager = abilityAccessCtrl.createAtManager();
-      const permResult = await atManager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
-      if (permResult.authResults.length === 0 || permResult.authResults[0] !== 0) {
-        this.errorText = '未授予相机权限，无法扫码';
-        return;
+      if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+        const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        const atManager = abilityAccessCtrl.createAtManager();
+        const permResult = await atManager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
+        if (permResult.authResults.length === 0 || permResult.authResults[0] !== 0) {
+          this.errorText = '未授予相机权限，无法扫码';
+          return;
+        }
+        if (this.closing) {
+          return;
+        }
+        const options: scanBarcode.ScanOptions = {
+          scanTypes: [scanCore.ScanType.ALL]
+        };
+        const scanResult: scanBarcode.ScanResult = await scanBarcode.startScanForResult(context, options);
+        if (!this.closing) {
+          await this.handleScanValue(scanResult.originalValue);
+        }
+      } else {
+        this.errorText = '此设备不支持系统扫码，请手动添加';
       }
-      const options: scanBarcode.ScanOptions = {
-        scanTypes: [scanCore.ScanType.ALL]
-      };
-      const scanResult: scanBarcode.ScanResult = await scanBarcode.startScanForResult(context, options);
-      await this.handleScanValue(scanResult.originalValue);
     } catch (err) {
-      const message: string = (err as Error).message;
-      if (message.indexOf('cancel') < 0) {
+      const error: BusinessError = err as BusinessError;
+      if (error.code === NATIVE_SCAN_CANCELED) {
+        if (this.fromLauncher) {
+          this.closePage();
+        }
+      } else if (!this.closing) {
         this.errorText = '扫码失败，请重试';
       }
     } finally {
       this.busy = false;
+      this.quickScanOpening = false;
     }
+  }
+
+  private startLauncherScanOnce(): void {
+    if (!this.fromLauncher || this.autoScanStarted || this.closing || !this.pageVisible) {
+      return;
+    }
+    this.autoScanStarted = true;
+    this.scan();
   }
 
   // 手动保存：校验名称/密钥 → Base32 解码 → 校验 OTP 参数 → 去重 → 写入。
@@ -194,8 +306,8 @@ struct AddAccount {
         secret: secret
       };
       await addAccount(stored);
-      promptAction.showToast({ message: '已添加' });
-      router.back();
+      showPopupToast(this.getUIContext(), '已添加');
+      this.closePage();
     } catch (err) {
       this.errorText = '保存失败，请检查密钥是否正确';
     } finally {
@@ -206,35 +318,48 @@ struct AddAccount {
   /* #endregion */
 
   /* #region UI 构建器 */
-  // 顶部栏：左侧关闭、居中标题、右侧占位，保证标题视觉居中。
+  // 页面内容 + 官方标题栏：关闭控件是系统渲染的返回键（图标 X，无障碍播报「关闭」）。
+  // 只接 name：navDestination 的回调类型是 (name, param)，少参数函数可赋值；ArkTS 不支持 unknown 类型声明。
   @Builder
-  header(title: string) {
-    Row() {
-      Row() {
-        Image($r('app.media.ic_close'))
-          .width(22)
-          .height(22)
-          .fillColor($r('app.color.text_primary'))
+  destinationBuilder(name: string) {
+    if (name === DESTINATION_NAME) {
+      NavDestination() {
+        Column() {
+          // 当前模式内容（扫码 / 手动）；外层固定高度，内部 layoutWeight 才能撑开
+          if (this.quickScanOpening) {
+            Column({ space: 10 }) {
+              LoadingProgress()
+                .width(32)
+                .height(32)
+                .color($r('app.color.accent'))
+              Text('正在打开扫一扫…')
+                .fontSize(14)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+          } else if (this.mode === 'scan') {
+            this.scanContent()
+          } else {
+            this.manualContent()
+          }
+        }
+        .width('100%')
+        .height('100%')
       }
-      .width(44)
-      .height(44)
-      .justifyContent(FlexAlign.Center)
-      .onClick(() => {
-        router.back();
+      .title(this.quickScanOpening ? '扫一扫' : '添加账号', this.titleBarOptions)
+      .onShown(() => {
+        this.startLauncherScanOnce();
       })
-      Text(title)
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.text_primary'))
-        .layoutWeight(1)
-        .textAlign(TextAlign.Center)
-      Column()
-        .width(44)
-        .height(44)
+      .hideBackButton(false)
+      .onBackPressed(() => {
+        // 返回 true：接管官方返回键，改为关闭整个页面，避免弹出后露出空的根页面。
+        this.closePage();
+        return true;
+      })
+      .backgroundColor($r('app.color.page_bg'))
     }
-    .width('100%')
-    .height(64)
-    .padding({ left: 10, right: 10 })
   }
 
   @Builder
@@ -417,14 +542,19 @@ struct AddAccount {
   /* #region build */
   build() {
     Column() {
-      // 顶部标题 + 当前模式内容（扫码 / 手动）
-      this.header('添加账号')
-
-      if (this.mode === 'scan') {
-        this.scanContent()
-      } else {
-        this.manualContent()
+      // 根 Navigation：不设标题 + 隐藏返回键 → 官方文档明确此时不显示标题栏；
+      // 页面唯一的关闭控件是 NavDestination 标题栏上的官方返回键（X）。
+      Navigation(this.pathStack) {
+        Column()
+          .width('100%')
+          .height('100%')
       }
+      .navDestination(this.destinationBuilder)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .mode(NavigationMode.Stack)
+      .width('100%')
+      .height('100%')
     }
     .width('100%')
     .height('100%')

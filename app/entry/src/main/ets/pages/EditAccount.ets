@@ -8,7 +8,8 @@
 // 5. 删除账号（二次确认）。
 
 /* #region 导入 */
-import { router, promptAction } from '@kit.ArkUI';
+import { TextModifier, LengthMetrics } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   AccountRecord,
@@ -20,7 +21,11 @@ import {
 import { loadAllAccounts, updateAccount, deleteAccount } from '../lib/storage';
 import { moveAccountToTop, moveAccountUp, moveAccountDown } from '../lib/reorder';
 import { setWindowPrivacy } from '../lib/privacy';
+import { showPopupAlert, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
 /* #endregion */
+
+// 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
+const DESTINATION_NAME: string = 'EditAccountContent';
 
 @Entry
 @Component
@@ -46,18 +51,64 @@ struct EditAccount {
   private sortOrder: number = 0;
   private iconKey: string = '';
   private createdAt: number = 0;
+  // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
+  private pathStack: NavPathStack = new NavPathStack();
+  private destinationPushed: boolean = false;
+  private closing: boolean = false;
+  private titleBarOptions: NavigationTitleOptions = {
+    backgroundColor: $r('app.color.page_bg')
+  };
+  private titleTextModifier: TextModifier = new TextModifier();
 
   aboutToAppear(): void {
+    this.titleTextModifier.fontSize(18);
+    this.titleTextModifier.fontWeight(FontWeight.Bold);
+    this.titleTextModifier.fontColor($r('app.color.text_primary'));
+    this.titleBarOptions.mainTitleModifier = this.titleTextModifier;
+    this.titleBarOptions.paddingStart = LengthMetrics.vp(12);
+    this.titleBarOptions.systemMaterial = titleBarMaterial();
     this.load();
   }
 
   onPageShow(): void {
-    setWindowPrivacy(getContext(this), this.showQr);
+    setWindowPrivacy(this.appContext(), this.showQr);
+    this.ensureDestination();
+  }
+
+  // 系统返回键：与官方返回键走同一出口。
+  onBackPress(): boolean {
+    this.closePage();
+    return true;
+  }
+
+  private appContext(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private ensureDestination(): void {
+    if (this.destinationPushed || this.pathStack.size() > 0) {
+      return;
+    }
+    try {
+      this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
+      this.destinationPushed = true;
+    } catch (err) {
+      this.errorText = '页面初始化失败，请返回重试';
+      this.loaded = true;
+    }
+  }
+
+  private closePage(): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    this.getUIContext().getRouter().back();
   }
 
   // 二维码含密钥：显示期间整页防截屏，收起即恢复（隐私模式是窗口级开关，无法只遮局部）
   onQrVisibilityChange(): void {
-    setWindowPrivacy(getContext(this), this.showQr);
+    setWindowPrivacy(this.appContext(), this.showQr);
   }
 
   /* #endregion */
@@ -131,8 +182,8 @@ struct EditAccount {
         createdAt: this.createdAt
       };
       await updateAccount(record);
-      promptAction.showToast({ message: '已保存' });
-      router.back();
+      showPopupToast(this.getUIContext(), '已保存');
+      this.getUIContext().getRouter().back();
     } catch (err) {
       this.errorText = '保存失败，请重试';
     } finally {
@@ -165,9 +216,9 @@ struct EditAccount {
       property.shareOption = pasteboard.ShareOption.LOCALDEVICE;
       data.setProperty(property);
       await pasteboard.getSystemPasteboard().setData(data);
-      promptAction.showToast({ message: '已复制 otpauth 链接（含密钥，谨慎分享）' });
+      showPopupToast(this.getUIContext(), '已复制 otpauth 链接（含密钥，谨慎分享）');
     } catch (err) {
-      promptAction.showToast({ message: '复制失败' });
+      showPopupToast(this.getUIContext(), '复制失败');
     }
   }
 
@@ -193,7 +244,7 @@ struct EditAccount {
       }
       // 重新读取，避免之后"保存"把旧 sortOrder 写回去覆盖刚调整的顺序
       await this.load();
-      promptAction.showToast({ message: '顺序已调整（列表需为「自定义顺序」排序）' });
+      showPopupToast(this.getUIContext(), '顺序已调整（列表需为「自定义顺序」排序）');
     } catch (err) {
       this.errorText = '调整顺序失败：' + (err as Error).message;
     } finally {
@@ -207,7 +258,7 @@ struct EditAccount {
       return;
     }
     const id: string = this.editingId;
-    AlertDialog.show({
+    showPopupAlert(this.getUIContext(), {
       title: '删除账号',
       message: '确认删除该账号？删除后需重新扫码或从备份恢复。',
       primaryButton: {
@@ -228,8 +279,8 @@ struct EditAccount {
   private async remove(id: string): Promise<void> {
     try {
       await deleteAccount(id);
-      promptAction.showToast({ message: '已删除' });
-      router.back();
+      showPopupToast(this.getUIContext(), '已删除');
+      this.getUIContext().getRouter().back();
     } catch (err) {
       this.errorText = '删除失败，请重试';
     }
@@ -251,36 +302,10 @@ struct EditAccount {
   /* #endregion */
 
   /* #region build */
-  build() {
+  // 页面正文：原来自绘的「X + 标题」顶栏整条删除，改由 NavDestination 渲染官方返回键与标题。
+  @Builder
+  pageContent() {
     Column() {
-      // 顶部栏：关闭 + 标题
-      Row() {
-        Row() {
-          Image($r('app.media.ic_close'))
-            .width(22)
-            .height(22)
-            .fillColor($r('app.color.text_primary'))
-        }
-        .width(44)
-        .height(44)
-        .justifyContent(FlexAlign.Center)
-        .onClick(() => {
-          router.back();
-        })
-        Text('编辑账号')
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.text_primary'))
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-        Column()
-          .width(44)
-          .height(44)
-      }
-      .width('100%')
-      .height(64)
-      .padding({ left: 10, right: 10 })
-
       if (this.loaded && this.errorText.length > 0) {
         Column({ space: 12 }) {
           Text(this.errorText)
@@ -288,7 +313,7 @@ struct EditAccount {
             .fontColor($r('app.color.danger'))
           Button('返回')
             .onClick(() => {
-              router.back();
+              this.getUIContext().getRouter().back();
             })
         }
         .width('100%')
@@ -424,6 +449,42 @@ struct EditAccount {
         .scrollBar(BarState.Off)
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  // 页面内容放进 NavDestination：官方返回键（左箭头 + 沉浸光感背板）才有确定性的拦截点。
+  @Builder
+  destinationBuilder(name: string) {
+    if (name === DESTINATION_NAME) {
+      NavDestination() {
+        this.pageContent()
+      }
+      .title('编辑账号', this.titleBarOptions)
+      .hideBackButton(false)
+      .onBackPressed(() => {
+        this.closePage();
+        return true;
+      })
+      .backgroundColor($r('app.color.page_bg'))
+    }
+  }
+
+  build() {
+    Column() {
+      // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
+      Navigation(this.pathStack) {
+        Column()
+          .width('100%')
+          .height('100%')
+      }
+      .navDestination(this.destinationBuilder)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .mode(NavigationMode.Stack)
+      .width('100%')
+      .height('100%')
     }
     .width('100%')
     .height('100%')

@@ -5,7 +5,7 @@
 // 进度存 preferences，不上传、不联网。
 
 /* #region 导入 */
-import { router, promptAction } from '@kit.ArkUI';
+import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import {
   MigrationSite,
@@ -19,7 +19,11 @@ import {
   siteGuide
 } from '../lib/migration';
 import { setWindowPrivacy } from '../lib/privacy';
+import { showPopupAlert, showPopupDialog, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
 /* #endregion */
+
+// 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
+const DESTINATION_NAME: string = 'MigrationContent';
 
 @Entry
 @Component
@@ -33,17 +37,58 @@ struct Migration {
   @State preflightDoneCount: number = 0;
   @State ready: boolean = false;
   private categoryList: string[] = ['开发与云', 'AI 服务', '根账号', '金融支付', '企业/基础设施', '其他'];
+  // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
+  private pathStack: NavPathStack = new NavPathStack();
+  private destinationPushed: boolean = false;
+  private closing: boolean = false;
+  private titleBarOptions: NavigationTitleOptions = {
+    backgroundColor: $r('app.color.page_bg')
+  };
+  private titleTextModifier: TextModifier = new TextModifier();
 
   aboutToAppear(): void {
+    this.titleTextModifier.fontSize(18);
+    this.titleTextModifier.fontWeight(FontWeight.Bold);
+    this.titleTextModifier.fontColor($r('app.color.text_primary'));
+    this.titleBarOptions.mainTitleModifier = this.titleTextModifier;
+    this.titleBarOptions.paddingStart = LengthMetrics.vp(12);
+    this.titleBarOptions.systemMaterial = titleBarMaterial();
     this.load();
   }
 
   onPageShow(): void {
-    setWindowPrivacy(getContext(this), false);
+    setWindowPrivacy(this.appContext(), false);
+    this.ensureDestination();
+  }
+
+  // 系统返回键：与官方返回键走同一出口。
+  onBackPress(): boolean {
+    this.closePage();
+    return true;
+  }
+
+  private ensureDestination(): void {
+    if (this.destinationPushed || this.pathStack.size() > 0) {
+      return;
+    }
+    try {
+      this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
+      this.destinationPushed = true;
+    } catch (err) {
+      // 压栈失败时页面保持空白但不崩溃；用户可返回重试。
+    }
+  }
+
+  private closePage(): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    this.getUIContext().getRouter().back();
   }
 
   private appContext(): common.UIAbilityContext {
-    return getContext(this) as common.UIAbilityContext;
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
   /* #endregion */
@@ -126,7 +171,7 @@ struct Migration {
     try {
       await saveDoneKeys(this.appContext(), doneKeys);
     } catch (err) {
-      promptAction.showToast({ message: '进度保存失败' });
+      showPopupToast(this.getUIContext(), '进度保存失败');
     }
   }
 
@@ -152,13 +197,13 @@ struct Migration {
     try {
       await savePreflightDoneKeys(this.appContext(), keys);
     } catch (err) {
-      promptAction.showToast({ message: '检查项保存失败' });
+      showPopupToast(this.getUIContext(), '检查项保存失败');
     }
   }
 
   // 展示某个站点的离线迁移步骤文案。
   private showGuide(site: MigrationSite): void {
-    promptAction.showDialog({
+    showPopupDialog(this.getUIContext(), {
       title: site.name + ' · 迁移步骤',
       message: siteGuide(site.key),
       buttons: [
@@ -173,7 +218,7 @@ struct Migration {
 
   // 重置勾选进度；只清迁移记录，不影响已迁移的账号。
   private resetProgress(): void {
-    AlertDialog.show({
+    showPopupAlert(this.getUIContext(), {
       title: '重置迁移进度',
       message: '所有勾选（含迁移前检查）将被清除，已迁移的账号不受影响。',
       primaryButton: {
@@ -214,7 +259,7 @@ struct Migration {
     } catch (err) {
       // ignore
     }
-    promptAction.showToast({ message: '已重置' });
+    showPopupToast(this.getUIContext(), '已重置');
   }
 
   /* #endregion */
@@ -285,28 +330,10 @@ struct Migration {
   /* #endregion */
 
   /* #region build */
-  build() {
+  // 页面正文：原来自绘的「← 返回 + 标题」顶栏整条删除，改由 NavDestination 渲染官方返回键与标题。
+  @Builder
+  pageContent() {
     Column() {
-      // 顶部返回栏
-      Row() {
-        Text('← 返回')
-          .fontSize(15)
-          .fontColor($r('app.color.accent'))
-          .onClick(() => {
-            router.back();
-          })
-        Text('迁移助手')
-          .fontSize(17)
-          .fontWeight(FontWeight.Medium)
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-        Text('      ')
-          .fontSize(15)
-      }
-      .width('100%')
-      .height(52)
-      .padding({ left: 16, right: 16 })
-
       Scroll() {
         Column() {
           // 说明卡片
@@ -396,7 +423,9 @@ struct Migration {
             .backgroundColor($r('app.color.chip_bg'))
             .fontColor($r('app.color.text_body'))
             .onClick(() => {
-              router.pushUrl({ url: 'pages/AddAccount' });
+              this.getUIContext().getRouter().pushUrl({ url: 'pages/AddAccount' }).catch(() => {
+                // 跳转失败不影响当前页；用户可重试。
+              });
             })
 
           Text('勾选进度与检查项只存在本机，用于记录迁移状态；AuthyH 不上传任何数据。')
@@ -412,6 +441,42 @@ struct Migration {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  // 页面内容放进 NavDestination：官方返回键（左箭头 + 沉浸光感背板）才有确定性的拦截点。
+  @Builder
+  destinationBuilder(name: string) {
+    if (name === DESTINATION_NAME) {
+      NavDestination() {
+        this.pageContent()
+      }
+      .title('迁移助手', this.titleBarOptions)
+      .hideBackButton(false)
+      .onBackPressed(() => {
+        this.closePage();
+        return true;
+      })
+      .backgroundColor($r('app.color.page_bg'))
+    }
+  }
+
+  build() {
+    Column() {
+      // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
+      Navigation(this.pathStack) {
+        Column()
+          .width('100%')
+          .height('100%')
+      }
+      .navDestination(this.destinationBuilder)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .mode(NavigationMode.Stack)
+      .width('100%')
+      .height('100%')
     }
     .width('100%')
     .height('100%')

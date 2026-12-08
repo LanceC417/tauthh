@@ -29,6 +29,18 @@
       "value": "#4A5A78"
     },
     {
+      "name": "view_segment_selected",
+      "value": "#454545"
+    },
+    {
+      "name": "fab_surface",
+      "value": "#474747"
+    },
+    {
+      "name": "fab_icon",
+      "value": "#FFFFFF"
+    },
+    {
       "name": "glass_top",
       "value": "#D92A2D35"
     },
@@ -103,6 +115,22 @@
     {
       "name": "progress_bg",
       "value": "#2B2E36"
+    },
+    {
+      "name": "surface_fallback_top",
+      "value": "#D9101114"
+    },
+    {
+      "name": "surface_fallback_button",
+      "value": "#D92A2D35"
+    },
+    {
+      "name": "selection_bg",
+      "value": "#1C2A45"
+    },
+    {
+      "name": "on_accent",
+      "value": "#FFFFFF"
     }
   ]
 }

@@ -80,7 +80,11 @@ async function listNames(dirUri: string): Promise<string[]> {
     if (path === dirUri) {
       throw err as Error;
     }
-    return await fs.listFile(path, { recursion: false });
+    try {
+      return await fs.listFile(path, { recursion: false });
+    } catch (retryErr) {
+      throw retryErr as Error;
+    }
   }
 }
 
@@ -149,13 +153,17 @@ export function backupDirLabel(dirUri: string): string {
 
 /** 同步写入一个文件；调用方负责在 URI/沙箱路径之间重试。 */
 function writeFile(target: string, data: Uint8Array): void {
-  const file: fs.File = fs.openSync(target, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
   try {
-    const copy: Uint8Array = new Uint8Array(data.length);
-    copy.set(data);
-    fs.writeSync(file.fd, copy.buffer as ArrayBuffer);
-  } finally {
-    fs.closeSync(file);
+    const file: fs.File = fs.openSync(target, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    try {
+      const copy: Uint8Array = new Uint8Array(data.length);
+      copy.set(data);
+      fs.writeSync(file.fd, copy.buffer as ArrayBuffer);
+    } finally {
+      fs.closeSync(file);
+    }
+  } catch (err) {
+    throw err as Error;
   }
 }
 
@@ -174,15 +182,20 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
     }
   }
 
-  const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
-  const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
-  options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
-  options.newFileNames = [PLACEHOLDER_NAME];
-  const uris: Array<string> = await documentPicker.save(options);
-  if (uris.length === 0) {
-    throw new Error('未获得默认备份目录授权');
+  let saved: string;
+  if (canIUse('SystemCapability.FileManagement.UserFileService')) {
+    const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+    const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+    options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+    options.newFileNames = [PLACEHOLDER_NAME];
+    const uris: Array<string> = await documentPicker.save(options);
+    if (uris.length === 0) {
+      throw new Error('未获得默认备份目录授权');
+    }
+    saved = uris[0];
+  } else {
+    throw new Error('设备不支持默认备份目录选择');
   }
-  const saved: string = uris[0];
   const saveIsDir: boolean = await isDirectory(saved);
   const savedParent: string = parentOf(saved);
   const savedIsDownload: boolean = baseName(saved) === 'Download';

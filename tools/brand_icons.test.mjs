@@ -2,6 +2,7 @@
 /** 品牌图标包自检：配置、资源文件、映射优先级 */
 import fs from 'node:fs';
 import path from 'node:path';
+import { contrast, MIN_DARK_BRAND_CONTRAST, parsePalette, svgPaints } from './brand_contrast.mjs';
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 const PROJECT = path.resolve(ROOT, '..');
@@ -9,7 +10,20 @@ const CONFIG = path.join(ROOT, 'brand-config.json');
 const MEDIA = path.join(PROJECT, 'app/entry/src/main/resources/base/media');
 
 const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+const DARK_MEDIA = path.join(MEDIA, '../../dark/media');
+const darkPalette = path.join(DARK_MEDIA, '../element/color.json');
+const darkBg = parsePalette(darkPalette, 'card_bg');
+const darkSelectedBg = parsePalette(darkPalette, 'selection_bg');
+function inks(media) {
+  return new Map(JSON.parse(fs.readFileSync(path.join(media, '../element/brand_inks.json'), 'utf8')).color
+    .map(({ name, value }) => [name, value]));
+}
+const baseInks = inks(MEDIA);
+const darkInks = inks(DARK_MEDIA);
 let failed = 0;
+let minRatio = Number.POSITIVE_INFINITY;
+let minSelectedRatio = Number.POSITIVE_INFINITY;
+let auditedColors = 0;
 function check(ok, message) {
   if (!ok) {
     failed++;
@@ -48,11 +62,43 @@ for (const brand of config) {
     check(svg.includes('viewBox='), `缺少 viewBox：${brand.key}`);
     check(svg.includes('<path') || svg.includes('<g') || svg.includes('<rect'), `缺少图形：${brand.key}`);
     check(svg.length > 60, `SVG 过小：${brand.key}`);
+    const key = 'brand_ink_' + brand.key;
+    check(baseInks.get(key) === brand.color, `浅色图标颜色不应变化：${brand.key}`);
+    const darkFile = path.join(DARK_MEDIA, path.basename(file));
+    const hasDarkAsset = fs.existsSync(darkFile);
+    const dark = hasDarkAsset ? fs.readFileSync(darkFile, 'utf8') : svg;
+    const colors = brand.colored === true ? svgPaints(dark) : [darkInks.get(key) ?? brand.color];
+    for (const paint of colors) {
+      const ratio = contrast(paint, darkBg);
+      minRatio = Math.min(ratio, minRatio);
+      const selectedRatio = contrast(paint, darkSelectedBg);
+      minSelectedRatio = Math.min(selectedRatio, minSelectedRatio);
+      check(selectedRatio >= 3, `深色选中背景对比不足：${brand.key} ${paint} ${selectedRatio.toFixed(2)}:1`);
+      auditedColors++;
+      check(ratio >= MIN_DARK_BRAND_CONTRAST, `深色对比不足：${brand.key} ${paint} ${ratio.toFixed(2)}:1`);
+    }
+    if (hasDarkAsset) {
+      // A variant may change paint only; no path, layout or dimensions should move.
+      const withoutPaint = (asset) => asset
+        .replace(/<svg fill="[^"]+"/, '<svg')
+        .replace(/\b(fill|stroke)="(?!none")[^"]+"/g, '$1="paint"');
+      check(brand.colored === true && withoutPaint(svg) === withoutPaint(dark), `深色资源改变了图案：${brand.key}`);
+      if (svgPaints(svg).length > 1) {
+        check(new Set(svgPaints(dark)).size >= new Set(svgPaints(svg)).size,
+          `多色图标不应被压成单色：${brand.key}`);
+      }
+    }
+    if (darkInks.has(key)) {
+      check(brand.colored !== true && contrast(brand.color, darkBg) < MIN_DARK_BRAND_CONTRAST,
+        `本来足够清晰的图标不应有深色墨水覆盖：${brand.key}`);
+    }
   }
 }
 
 const samples = [
   ['GitHub', 'test@x', 'github'],
+  ['Notion', 'test@x', 'notion'],
+  ['Slack', 'test@x', 'slack'],
   ['GitHub Enterprise', 'ops@corp', 'github'],
   ['Google', 'me@gmail.com', 'google'],
   ['Google Cloud', 'gcp@corp', 'googlecloud'],
@@ -98,6 +144,7 @@ for (const [issuer, account, expected] of samples) {
 
 if (failed === 0) {
   console.log(`  全部通过：${config.length} 个品牌图标、${samples.length} 个映射样例`);
+  console.log(`  审核 ${auditedColors} 个颜色：深色卡片最低 ${minRatio.toFixed(2)}:1，深色选中底最低 ${minSelectedRatio.toFixed(2)}:1`);
 } else {
   console.error(`  失败 ${failed} 项`);
   process.exit(1);

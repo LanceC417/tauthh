@@ -1,0 +1,19 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "authyh_scan",
+      "label": "$string:launcher_scan",
+      "icon": "$media:launcher_scan",
+      "wants": [
+        {
+          "bundleName": "com.linksc.authyh",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "authyh_entry": "scan"
+          }
+        }
+      ]
+    }
+  ]
+}

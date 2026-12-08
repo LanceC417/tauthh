@@ -10,11 +10,17 @@ export const deviceHmac = async (
   key: Uint8Array,
   message: Uint8Array
 ): Promise<Uint8Array> => {
-  const mac = cryptoFramework.createMac(algorithm);
-  const keyGenerator = cryptoFramework.createSymKeyGenerator('HMAC');
-  const symKey = await keyGenerator.convertKey({ data: key });
-  await mac.init(symKey);
-  await mac.update({ data: message });
-  const output = await mac.doFinal();
-  return output.data;
+  if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
+    if (canIUse('SystemCapability.Security.CryptoFramework.Mac')) {
+      const mac = cryptoFramework.createMac(algorithm);
+      const keyGenerator = cryptoFramework.createSymKeyGenerator('HMAC');
+      const symKey = await keyGenerator.convertKey({ data: key });
+      await mac.init(symKey);
+      await mac.update({ data: message });
+      const output = await mac.doFinal();
+      return output.data;
+    }
+    throw new Error('设备不支持生成验证码所需的系统能力');
+  }
+  throw new Error('设备不支持生成验证码所需的系统能力');
 };

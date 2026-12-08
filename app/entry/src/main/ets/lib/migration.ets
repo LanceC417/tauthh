@@ -43,19 +43,27 @@ export function defaultMigrationSites(): MigrationSite[] {
 
 /** 读取已完成站点 key（逗号分隔）；未存过返回空数组。 */
 export async function loadDoneKeys(context: common.UIAbilityContext): Promise<string[]> {
-  const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
-  const value = await store.get(KEY_MIGRATION_DONE, '');
-  if (typeof value !== 'string' || value.length === 0) {
-    return [];
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    const value = await store.get(KEY_MIGRATION_DONE, '');
+    if (typeof value !== 'string' || value.length === 0) {
+      return [];
+    }
+    return value.split(',');
+  } catch (err) {
+    throw err as Error;
   }
-  return value.split(',');
 }
 
 /** 保存已完成站点 key。 */
 export async function saveDoneKeys(context: common.UIAbilityContext, keys: string[]): Promise<void> {
-  const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
-  await store.put(KEY_MIGRATION_DONE, keys.join(','));
-  await store.flush();
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    await store.put(KEY_MIGRATION_DONE, keys.join(','));
+    await store.flush();
+  } catch (err) {
+    throw err as Error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -83,19 +91,27 @@ const KEY_PREFLIGHT_DONE: string = 'migrationPreflightDone';
 
 /** 读取已完成检查项 key。 */
 export async function loadPreflightDoneKeys(context: common.UIAbilityContext): Promise<string[]> {
-  const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
-  const value = await store.get(KEY_PREFLIGHT_DONE, '');
-  if (typeof value !== 'string' || value.length === 0) {
-    return [];
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    const value = await store.get(KEY_PREFLIGHT_DONE, '');
+    if (typeof value !== 'string' || value.length === 0) {
+      return [];
+    }
+    return value.split(',');
+  } catch (err) {
+    throw err as Error;
   }
-  return value.split(',');
 }
 
 /** 保存已完成检查项 key。 */
 export async function savePreflightDoneKeys(context: common.UIAbilityContext, keys: string[]): Promise<void> {
-  const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
-  await store.put(KEY_PREFLIGHT_DONE, keys.join(','));
-  await store.flush();
+  try {
+    const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
+    await store.put(KEY_PREFLIGHT_DONE, keys.join(','));
+    await store.flush();
+  } catch (err) {
+    throw err as Error;
+  }
 }
 
 // ---------------------------------------------------------------------------
