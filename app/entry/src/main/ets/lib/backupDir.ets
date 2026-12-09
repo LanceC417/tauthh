@@ -1,13 +1,13 @@
 /**
- * 默认备份目录：Download/AuthyH。
+ * 默认备份目录：Download/TauthH。
  *
  * 只在「导出备份」时创建，应用启动/首页加载不会碰用户文件。
  * 通过 DocumentViewPicker 的 DOWNLOAD 模式零点击拿到 Download 下的目录授权，
- * 再在返回位置创建 AuthyH 子目录；拿不到 Download 根权限时退回系统给应用创建的目录。
+ * 再在返回位置创建 TauthH 子目录；拿不到 Download 根权限时退回系统给应用创建的目录。
  *
  * 解析顺序：
  *   1. preferences 里存过的目录 URI（能 listFile 就复用）；
- *   2. DOWNLOAD 模式 picker：优先 Download/AuthyH，其次系统给应用的 Download 目录；
+ *   2. DOWNLOAD 模式 picker：优先 Download/TauthH，其次系统给应用的 Download 目录；
  *   3. 写入时先试 URI，失败再试沙箱路径（不同 ROM 支持程度不同）。
  */
 import { common } from '@kit.AbilityKit';
@@ -16,7 +16,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { getBackupDirUri, setBackupDirUri } from './settings';
 
 const TAG: string = 'authyh';
-const DIR_NAME: string = 'AuthyH';
+const DIR_NAME: string = 'TauthH';
 const PLACEHOLDER_NAME: string = '.authyh-placeholder';
 const BUNDLE_DIR_NAME: string = 'com.linksc.authyh';
 
@@ -131,7 +131,7 @@ function fileStamp(now: Date): string {
     + '-' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds());
 }
 
-/** 把目录 URI 转成用户可读的「下载/AuthyH」；不暴露完整沙箱路径。 */
+/** 把目录 URI 转成用户可读的「下载/TauthH」；不暴露完整沙箱路径。 */
 export function backupDirLabel(dirUri: string): string {
   if (dirUri.length === 0) {
     return '下载/' + DIR_NAME;
@@ -169,9 +169,10 @@ function writeFile(target: string, data: Uint8Array): void {
 
 /**
  * 解析默认备份目录。只应在导出备份时调用：
- * 第一次会创建 Download/AuthyH（或系统给应用分配的 Download 目录），之后复用。
+ * 第一次会创建 Download/TauthH（或系统给应用分配的 Download 目录），之后复用。
  */
 export async function ensureBackupDir(context: common.UIAbilityContext): Promise<string> {
+  // 不迁移已有目录授权：旧版下载/AuthyH 仍可复用，新授权默认使用 TauthH。
   const stored: string = await getBackupDirUri(context).catch((): string => '');
   if (stored.length > 0) {
     try {
@@ -255,7 +256,7 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
 export async function saveBackupToDefaultDir(context: common.UIAbilityContext,
   data: Uint8Array): Promise<BackupFileResult> {
   const dirUri: string = await ensureBackupDir(context);
-  const fileName: string = 'AuthyH-backup-' + fileStamp(new Date()) + '.ahbk';
+  const fileName: string = 'TauthH-backup-' + fileStamp(new Date()) + '.ahbk';
   const uriTarget: string = dirUri + '/' + encodeURIComponent(fileName);
   const pathTarget: string = toSandboxPath(dirUri) + '/' + fileName;
   const targets: string[] = [uriTarget];

@@ -341,7 +341,7 @@ struct Migration {
             Text('Authy 不支持导出，迁移需要逐站重绑：')
               .fontSize(13)
               .fontColor($r('app.color.text_secondary'))
-            Text('旧 iPhone 打开 Authy → 登录站点 → 关闭 2FA → 重新开启 → 用 AuthyH 扫一扫 → 用新码登录验证 → 保存恢复码。')
+            Text('旧 iPhone 打开 Authy → 登录站点 → 关闭 2FA → 重新开启 → 用 TauthH 扫一扫 → 用新码登录验证 → 保存恢复码。')
               .fontSize(13)
               .fontColor($r('app.color.text_secondary'))
             Text('建议先拿一个低风险账号走完整流程，确认双端验证码一致后，再迁移 GitHub / OpenAI / 银行等关键账号。点「步骤」可看每个站点的操作路径。')
@@ -428,7 +428,7 @@ struct Migration {
               });
             })
 
-          Text('勾选进度与检查项只存在本机，用于记录迁移状态；AuthyH 不上传任何数据。')
+          Text('勾选进度与检查项只存在本机，用于记录迁移状态；TauthH 不上传任何数据。')
             .fontSize(11)
             .fontColor($r('app.color.text_quaternary'))
             .margin({ top: 16, bottom: 32 })

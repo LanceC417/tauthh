@@ -137,7 +137,7 @@ class SearchSurfaceModifier implements AttributeModifier<SearchAttribute> {
             return;
           } catch (err) {
             // 能力声明与运行时不一致时安静回退，不让首页因为材质失败而空白。
-            hilog.debug(0x0000, 'AuthyH', 'search material fallback: %{public}s', JSON.stringify(err));
+            hilog.debug(0x0000, 'authyh', 'search material fallback: %{public}s', JSON.stringify(err));
           }
         }
       }
@@ -828,7 +828,7 @@ struct Index {
         if (!isUserAuthAvailable()) {
           return;
         }
-        allowed = await authenticate('解锁 AuthyH');
+        allowed = await authenticate('解锁 TauthH');
         if (allowed) {
           this.lastUnlockAt = Date.now();
         }
@@ -2235,7 +2235,7 @@ struct Index {
   @Builder
   lockView() {
     Column({ space: 14 }) {
-      Text('AuthyH')
+      Text('TauthH')
         .fontSize(26)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))

@@ -83,7 +83,7 @@ export function defaultPreflightItems(): PreflightItem[] {
   items.push({ key: 'recoveryCodes', name: '关键站点的恢复码/备用码已离线保存', done: false });
   items.push({ key: 'oldPhone', name: '旧 iPhone 保持可用、未抹机、能收短信', done: false });
   items.push({ key: 'autoTime', name: '手机已开启自动时间校准', done: false });
-  items.push({ key: 'authyhBackup', name: 'AuthyH 已导出过一份加密备份', done: false });
+  items.push({ key: 'authyhBackup', name: 'TauthH 已导出过一份加密备份', done: false });
   return items;
 }
 
@@ -124,10 +124,10 @@ export function siteGuide(key: string): string {
     return 'Discord：用户设置 → 我的账号 → 启用双重认证；Steam：账户明细 → 管理 Steam Guard → 重新配置。\n迁移后保存恢复码，并用新码退出重登验证。';
   }
   if (key === 'github') {
-    return 'GitHub：头像 → Settings → Password and authentication → Two-factor authentication。\n若已启用：先关闭（需要验证码或恢复码）→ 重新启用 → 用 AuthyH 扫码。\n务必保存新的恢复码（Recovery codes）。';
+    return 'GitHub：头像 → Settings → Password and authentication → Two-factor authentication。\n若已启用：先关闭（需要验证码或恢复码）→ 重新启用 → 用 TauthH 扫码。\n务必保存新的恢复码（Recovery codes）。';
   }
   if (key === 'gitlab') {
-    return 'GitLab：头像 → Edit profile → Account → Two-Factor Authentication。\n重新注册验证器并用 AuthyH 扫码，保存恢复码。';
+    return 'GitLab：头像 → Edit profile → Account → Two-Factor Authentication。\n重新注册验证器并用 TauthH 扫码，保存恢复码。';
   }
   if (key === 'npm') {
     return 'npm 网站：Account Settings → Two-Factor Authentication。\n重新配置 TOTP 验证器，保存恢复码。';
@@ -136,7 +136,7 @@ export function siteGuide(key: string): string {
     return 'Cloudflare Dashboard：My Profile → Authentication → Two-Factor Authentication。\n重新配置验证器，保存备用码。';
   }
   if (key === 'aws') {
-    return 'AWS Console：右上角账号名 → Security credentials → MFA。\n优先"添加新验证器"，用 AuthyH 扫码并验证后，再删除旧设备，降低锁号风险。';
+    return 'AWS Console：右上角账号名 → Security credentials → MFA。\n优先"添加新验证器"，用 TauthH 扫码并验证后，再删除旧设备，降低锁号风险。';
   }
   if (key === 'gcp') {
     return 'Google Cloud 使用 Google 账号的两步验证；若为 Cloud Identity/Workspace，可能在管理后台重置 MFA。\n先确认管理员通道与备用码。';
@@ -154,7 +154,7 @@ export function siteGuide(key: string): string {
     return 'Claude/Anthropic：Settings → Security → Two-factor authentication。\n重新配置验证器并保存恢复码。';
   }
   if (key === 'google') {
-    return 'Google 账号：安全性 → 两步验证。\n操作前确认备用码与备用手机号可用；重新选择"身份验证器"并用 AuthyH 扫码。';
+    return 'Google 账号：安全性 → 两步验证。\n操作前确认备用码与备用手机号可用；重新选择"身份验证器"并用 TauthH 扫码。';
   }
   if (key === 'microsoft') {
     return 'Microsoft 账号：安全 → 高级安全选项 → 添加新的登录方式 → 身份验证器应用。\n企业账号需按公司 IT 策略操作。';
@@ -180,5 +180,5 @@ export function siteGuide(key: string): string {
   if (key === 'server') {
     return '服务器/运维账号：优先使用独立认证器或硬件密钥。\n迁移前确认不会影响生产环境，并保留管理员应急通道。';
   }
-  return '通用步骤：旧 iPhone 打开 Authy 生成验证码 → 登录站点 → 安全设置 → 关闭两步验证 → 立即重新开启 → 用 AuthyH 扫一扫 → 用新码完成验证 → 保存恢复码。';
+  return '通用步骤：旧 iPhone 打开 Authy 生成验证码 → 登录站点 → 安全设置 → 关闭两步验证 → 立即重新开启 → 用 TauthH 扫一扫 → 用新码完成验证 → 保存恢复码。';
 }

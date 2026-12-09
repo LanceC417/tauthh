@@ -11,7 +11,7 @@ export async function saveBackupFile(context: common.UIAbilityContext, data: Uin
       const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
       const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
       const suffix: string = String(Date.now());
-      options.newFileNames = ['AuthyH-backup-' + suffix + '.ahbk'];
+      options.newFileNames = ['TauthH-backup-' + suffix + '.ahbk'];
       const uris: Array<string> = await documentPicker.save(options);
       if (uris.length === 0) {
         throw new Error('已取消保存');
@@ -47,7 +47,7 @@ export async function pickBackupFile(context: common.UIAbilityContext): Promise<
       try {
         const stat: fs.Stat = fs.statSync(file.fd);
         if (stat.size > 5 * 1024 * 1024) {
-          throw new Error('备份文件过大（>5MB），可能不是 AuthyH 备份');
+          throw new Error('备份文件过大（>5MB），可能不是 TauthH 备份');
         }
         if (stat.size < 64) {
           throw new Error('备份文件过小，可能已损坏');

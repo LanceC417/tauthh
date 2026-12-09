@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AuthyH 上线/真机前静态检查。
+"""TauthH 上线/真机前静态检查。
 
 检查项：
   1. 不允许出现网络相关权限（V1 零联网定位）
@@ -115,7 +115,7 @@ def main() -> int:
     check("@ObjectLink item: AccountItem" in index_src,
           "缺少用 @ObjectLink 接收 AccountItem 的卡片子组件")
 
-    print("== AuthyH 静态检查 ==")
+    print("== TauthH 静态检查 ==")
     for item in errors:
         print("ERROR  ", item)
     for item in warnings:

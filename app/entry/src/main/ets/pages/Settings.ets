@@ -8,7 +8,7 @@
 // 阅读提示：
 // - 备份密码只用于本次加密，不落盘；
 // - “禁止截屏”只影响验证码页；设置页没有验证码，始终允许截图；
-// - 备份目录不在设置里展示：导出时固定写入「下载/AuthyH」，第一次导出时创建，之后复用 preferences 里的 URI；
+// - 备份目录不在设置里展示：导出时固定写入「下载/TauthH」，第一次导出时创建，之后复用 preferences 里的 URI；
 // - 排序方式已从设置移除（首页固定按应用分组）；「清除所有账号」入口已移除。
 
 /* #region 导入 */
@@ -459,7 +459,7 @@ struct Settings {
           this.statusText = '当前设备未设置指纹/人脸/锁屏密码，无法开启应用锁';
           return;
         }
-        const ok: boolean = await authenticate('开启 AuthyH 应用锁');
+        const ok: boolean = await authenticate('开启 TauthH 应用锁');
         if (!ok) {
           this.appLockEnabled = false;
           this.statusText = '验证未通过，应用锁未开启';
@@ -559,7 +559,7 @@ struct Settings {
       const data: Uint8Array = await encryptBackup(password, accounts);
       let savedPath: string = '';
       try {
-        // 自动选择默认目录「下载/AuthyH」；目录只在第一次导出时创建
+        // 自动选择默认目录「下载/TauthH」；目录只在第一次导出时创建
         const result = await saveBackupToDefaultDir(this.appContext(), data);
         savedPath = result.displayPath;
       } catch (dirErr) {
@@ -956,7 +956,7 @@ struct Settings {
       NavDestination() {
         Scroll() {
           Column() {
-            // 备份：导出、恢复、上次备份时间（备份目录不展示，导出时固定写入「下载/AuthyH」）
+            // 备份：导出、恢复、上次备份时间（备份目录不展示，导出时固定写入「下载/TauthH」）
             this.sectionLabel('备份')
             Column() {
               this.backupActionRow()

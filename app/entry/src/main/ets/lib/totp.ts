@@ -1,5 +1,5 @@
 /**
- * AuthyH 核心算法模块（纯 TS，不依赖任何 HarmonyOS API）
+ * TauthH 核心算法模块（纯 TS，不依赖任何 HarmonyOS API）
  *
  * 设计目标：
  * - 可被 ArkTS 工程直接 import（.ts 文件）；

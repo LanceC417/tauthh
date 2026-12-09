@@ -1,4 +1,4 @@
-// AuthyH 核心算法测试（Node 直接运行，RFC 4226 / RFC 6238 官方测试向量）
+// TauthH 核心算法测试（Node 直接运行，RFC 4226 / RFC 6238 官方测试向量）
 // 运行：node tools/core.test.mjs
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -231,7 +231,7 @@ const makeRecord = (overrides = {}) => ({
   ...overrides
 });
 await test('UTF-8 编解码（中文/emoji）', async () => {
-  const text = '账号-中文测试😀-AuthyH';
+  const text = '账号-中文测试😀-TauthH';
   assert.equal(utf8Decode(utf8Encode(text)), text);
   assert.equal(hexEncode(utf8Encode('A')), '41');
 });

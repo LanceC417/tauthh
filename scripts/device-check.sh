@@ -45,7 +45,7 @@ fi
 echo "== 清理日志 =="
 "$HDC" shell hilog -r >/dev/null 2>&1 || true
 
-echo "== 启动 AuthyH =="
+echo "== 启动 TauthH =="
 "$HDC" shell aa start -a "$ABILITY" -b "$BUNDLE" || true
 sleep 3
 

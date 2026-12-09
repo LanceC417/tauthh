@@ -201,7 +201,7 @@ export async function decryptBackup(password: string, data: Uint8Array): Promise
     throw new Error('备份文件不完整');
   }
   if (data[0] !== MAGIC_0 || data[1] !== MAGIC_1 || data[2] !== MAGIC_2 || data[3] !== MAGIC_3) {
-    throw new Error('不是 AuthyH 备份文件');
+    throw new Error('不是可识别的 .ahbk 备份文件');
   }
   if (data[4] !== FORMAT_VERSION) {
     throw new Error('备份文件版本不支持');

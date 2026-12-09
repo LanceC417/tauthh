@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AuthyH 本地构建脚本（不依赖 DevEco Studio 图形界面）
+# TauthH 本地构建脚本（不依赖 DevEco Studio 图形界面）
 # 用法：
 #   ./scripts/build.sh                # 默认 assembleHap
 #   ./scripts/build.sh clean          # 清理
