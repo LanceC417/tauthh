@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEVECO_APP="${DEVECO_APP:-/Applications/DevEco-Studio.app}"
 HDC="$DEVECO_APP/Contents/sdk/default/openharmony/toolchains/hdc"
-BUNDLE="com.linksc.authyh"
+BUNDLE="com.linksc.tauthh"
 ABILITY="EntryAbility"
 
 if [ ! -x "$HDC" ]; then
@@ -42,4 +42,4 @@ echo "安装：$HAP"
 
 echo "启动应用..."
 "$HDC" shell aa start -a "$ABILITY" -b "$BUNDLE" || true
-echo "完成。查看日志可用：$HDC hilog | grep -i authyh"
+echo "完成。查看日志可用：$HDC hilog | grep -i tauthh"

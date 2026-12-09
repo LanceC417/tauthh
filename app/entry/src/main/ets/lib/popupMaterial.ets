@@ -119,7 +119,7 @@ export function showPopupToast(context: UIContext, message: string): void {
 function logToastMaterialPath(path: string): void {
   if (path !== lastToastMaterialPath) {
     lastToastMaterialPath = path;
-    hilog.info(MATERIAL_LOG_DOMAIN, 'AuthyHMaterial', 'toast path: %{public}s', path);
+    hilog.info(MATERIAL_LOG_DOMAIN, 'TauthHMaterial', 'toast path: %{public}s', path);
   }
 }
 

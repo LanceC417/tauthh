@@ -9,7 +9,7 @@ import {
 } from '../lib/launcherScan';
 
 const DOMAIN = 0x0000;
-const THEME_MODE_CHANGED_EVENT: string = 'authyhThemeModeChanged';
+const THEME_MODE_CHANGED_EVENT: string = 'tauthhThemeModeChanged';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;

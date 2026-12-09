@@ -11,7 +11,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { decodePinnedIds, encodePinnedIds } from './homePinsCodec';
 
-const STORE_NAME: string = 'authyh_home';
+const STORE_NAME: string = 'tauthh_home';
 const KEY_PINNED_IDS: string = 'pinnedIds';
 
 export async function loadPinnedIds(context: common.UIAbilityContext): Promise<string[]> {

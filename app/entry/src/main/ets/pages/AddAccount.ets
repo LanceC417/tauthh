@@ -141,7 +141,7 @@ struct AddAccount {
       this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
       this.destinationPushed = true;
     } catch (err) {
-      hilog.error(0x0000, 'authyh', 'push add-account destination failed: %{public}s', (err as Error).message);
+      hilog.error(0x0000, 'tauthh', 'push add-account destination failed: %{public}s', (err as Error).message);
     }
   }
 

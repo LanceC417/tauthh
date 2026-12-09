@@ -14,6 +14,6 @@ export async function setWindowPrivacy(context: common.BaseContext, on: boolean)
     await win.setWindowPrivacyMode(on);
   } catch (err) {
     const error = err as BusinessError;
-    hilog.error(0x0000, 'authyh', 'setWindowPrivacyMode failed: %{public}s', JSON.stringify(error));
+    hilog.error(0x0000, 'tauthh', 'setWindowPrivacyMode failed: %{public}s', JSON.stringify(error));
   }
 }

@@ -66,8 +66,8 @@ def main() -> int:
     if shortcuts_path.exists():
         shortcuts = json.loads(shortcuts_path.read_text())["shortcuts"]
         expected = {
-            "bundleName": "com.linksc.authyh", "moduleName": "entry",
-            "abilityName": "EntryAbility", "parameters": {"authyh_entry": "scan"}
+            "bundleName": "com.linksc.tauthh", "moduleName": "entry",
+            "abilityName": "EntryAbility", "parameters": {"tauthh_entry": "scan"}
         }
         check(len(shortcuts) == 1 and shortcuts[0].get("wants") == [expected],
               "桌面快捷方式应仅包含真实的扫一扫入口")
@@ -76,7 +76,7 @@ def main() -> int:
 
     # 6. bundle 信息
     app_json = (APP / "AppScope/app.json5").read_text()
-    check('"bundleName": "com.linksc.authyh"' in app_json, "bundleName 不是 com.linksc.authyh")
+    check('"bundleName": "com.linksc.tauthh"' in app_json, "bundleName 不是 com.linksc.tauthh")
     check('"label": "$string:app_name"' in app_json, "AppScope 缺少 label 引用")
 
     # Fallback shown on devices where bundle info is unavailable must match packaging metadata.

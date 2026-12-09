@@ -137,7 +137,7 @@ class SearchSurfaceModifier implements AttributeModifier<SearchAttribute> {
             return;
           } catch (err) {
             // 能力声明与运行时不一致时安静回退，不让首页因为材质失败而空白。
-            hilog.debug(0x0000, 'authyh', 'search material fallback: %{public}s', JSON.stringify(err));
+            hilog.debug(0x0000, 'tauthh', 'search material fallback: %{public}s', JSON.stringify(err));
           }
         }
       }
@@ -543,8 +543,8 @@ struct Index {
   // Tabs 浮栏宿主的实际宽度（vp）：barModifier 用它把官方浮栏平移到右下角。
   @State barHostWidthVp: number = 0;
   private screenWidthVp: number = 0;
-  @StorageLink('authyhLauncherScanRequest') @Watch('onLauncherWindowOrRequest') scanRequest: boolean = false;
-  @StorageLink('authyhLauncherWindowReady') @Watch('onLauncherWindowOrRequest') windowReady: boolean = false;
+  @StorageLink('tauthhLauncherScanRequest') @Watch('onLauncherWindowOrRequest') scanRequest: boolean = false;
+  @StorageLink('tauthhLauncherWindowReady') @Watch('onLauncherWindowOrRequest') windowReady: boolean = false;
   // 展示数据（排序/过滤/分组后的卡片）
   @State items: AccountItem[] = [];
   @State sections: HomeSection[] = [];
@@ -718,11 +718,11 @@ struct Index {
         if (!this.pageVisible || !this.screenshotBlocked) {
           return;
         }
-        hilog.info(0x0000, 'authyh', 'screenshot event received');
+        hilog.info(0x0000, 'tauthh', 'screenshot event received');
         this.showToast('已禁止截屏，验证码不会出现在截图里');
       });
     } catch (err) {
-      hilog.error(0x0000, 'authyh', 'register screenshot guard failed: %{public}s', JSON.stringify(err));
+      hilog.error(0x0000, 'tauthh', 'register screenshot guard failed: %{public}s', JSON.stringify(err));
     }
   }
 
@@ -945,7 +945,7 @@ struct Index {
       try {
         await savePinnedIds(this.appContext(), this.pinnedIds);
       } catch (err) {
-        hilog.warn(0x0000, 'authyh', 'save pruned pins failed');
+        hilog.warn(0x0000, 'tauthh', 'save pruned pins failed');
       }
     }
   }
@@ -1314,14 +1314,14 @@ struct Index {
     } catch (err) {
       // 当前可能是卡片视图或列表尚未绑定控制器；这里只是尽力恢复布局，不影响后续操作。
       const error = err as BusinessError;
-      hilog.debug(0x0000, 'authyh', 'close swipe actions skipped: %{public}s', JSON.stringify(error));
+      hilog.debug(0x0000, 'tauthh', 'close swipe actions skipped: %{public}s', JSON.stringify(error));
     }
   }
 
   // 通过全局 AppStorage 把账号 id 传给 EditAccount 页面（路由参数保持简单）。
   private openEdit(id: string): void {
     this.closeSwipeActions();
-    AppStorage.setOrCreate<string>('authyh_editing_id', id);
+    AppStorage.setOrCreate<string>('tauthh_editing_id', id);
     this.pushPage('pages/EditAccount');
   }
 
@@ -1403,7 +1403,7 @@ struct Index {
       try {
         await savePinnedIds(this.appContext(), this.pinnedIds);
       } catch (err) {
-        hilog.warn(0x0000, 'authyh', 'save pins after delete failed');
+        hilog.warn(0x0000, 'tauthh', 'save pins after delete failed');
       }
     }
     this.exitSelection();
@@ -1542,7 +1542,7 @@ struct Index {
         this.barHostWidthVp = this.screenWidthVp;
       }
     } catch (err) {
-      hilog.debug(0x0000, 'authyh', 'read display width failed: %{public}s', JSON.stringify(err));
+      hilog.debug(0x0000, 'tauthh', 'read display width failed: %{public}s', JSON.stringify(err));
     }
   }
 
@@ -1589,10 +1589,10 @@ struct Index {
   private pushPage(url: string): void {
     try {
       this.getUIContext().getRouter().pushUrl({ url: url }).catch((err: BusinessError) => {
-        hilog.warn(0x0000, 'authyh', 'push page failed: %{public}s', JSON.stringify(err));
+        hilog.warn(0x0000, 'tauthh', 'push page failed: %{public}s', JSON.stringify(err));
       });
     } catch (err) {
-      hilog.warn(0x0000, 'authyh', 'push page threw: %{public}s', JSON.stringify(err));
+      hilog.warn(0x0000, 'tauthh', 'push page threw: %{public}s', JSON.stringify(err));
     }
   }
 
@@ -1834,7 +1834,7 @@ struct Index {
               })
             };
           } catch (err) {
-            hilog.debug(0x0000, 'authyh', 'bottom bar material fallback: %{public}s', JSON.stringify(err));
+            hilog.debug(0x0000, 'tauthh', 'bottom bar material fallback: %{public}s', JSON.stringify(err));
           }
         }
       }

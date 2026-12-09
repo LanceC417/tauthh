@@ -5,7 +5,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
-const STORE_NAME: string = 'authyh_settings';
+const STORE_NAME: string = 'tauthh_settings';
 const KEY_MIGRATION_DONE: string = 'migrationDoneSites';
 
 export interface MigrationSite {
@@ -83,7 +83,7 @@ export function defaultPreflightItems(): PreflightItem[] {
   items.push({ key: 'recoveryCodes', name: '关键站点的恢复码/备用码已离线保存', done: false });
   items.push({ key: 'oldPhone', name: '旧 iPhone 保持可用、未抹机、能收短信', done: false });
   items.push({ key: 'autoTime', name: '手机已开启自动时间校准', done: false });
-  items.push({ key: 'authyhBackup', name: 'TauthH 已导出过一份加密备份', done: false });
+  items.push({ key: 'tauthhBackup', name: 'TauthH 已导出过一份加密备份', done: false });
   return items;
 }
 

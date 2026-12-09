@@ -1,16 +1,16 @@
 {
   "shortcuts": [
     {
-      "shortcutId": "authyh_scan",
+      "shortcutId": "tauthh_scan",
       "label": "$string:launcher_scan",
       "icon": "$media:launcher_scan",
       "wants": [
         {
-          "bundleName": "com.linksc.authyh",
+          "bundleName": "com.linksc.tauthh",
           "moduleName": "entry",
           "abilityName": "EntryAbility",
           "parameters": {
-            "authyh_entry": "scan"
+            "tauthh_entry": "scan"
           }
         }
       ]

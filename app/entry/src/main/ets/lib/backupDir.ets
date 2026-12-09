@@ -15,10 +15,10 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { getBackupDirUri, setBackupDirUri } from './settings';
 
-const TAG: string = 'authyh';
+const TAG: string = 'tauthh';
 const DIR_NAME: string = 'TauthH';
-const PLACEHOLDER_NAME: string = '.authyh-placeholder';
-const BUNDLE_DIR_NAME: string = 'com.linksc.authyh';
+const PLACEHOLDER_NAME: string = '.tauthh-placeholder';
+const BUNDLE_DIR_NAME: string = 'com.linksc.tauthh';
 
 export interface BackupFileResult {
   dirUri: string;
@@ -172,7 +172,7 @@ function writeFile(target: string, data: Uint8Array): void {
  * 第一次会创建 Download/TauthH（或系统给应用分配的 Download 目录），之后复用。
  */
 export async function ensureBackupDir(context: common.UIAbilityContext): Promise<string> {
-  // 不迁移已有目录授权：旧版下载/AuthyH 仍可复用，新授权默认使用 TauthH。
+  // 新包名不继承旧版目录授权；仅复用当前应用自己已经选过的目录。
   const stored: string = await getBackupDirUri(context).catch((): string => '');
   if (stored.length > 0) {
     try {

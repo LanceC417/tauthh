@@ -15,7 +15,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
-const STORE_NAME: string = 'authyh_settings';
+const STORE_NAME: string = 'tauthh_settings';
 const KEY_APP_LOCK: string = 'appLockEnabled';
 const KEY_LAST_BACKUP: string = 'lastBackupAt';
 const KEY_SORT_MODE: string = 'sortMode';

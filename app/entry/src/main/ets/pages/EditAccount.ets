@@ -114,9 +114,9 @@ struct EditAccount {
   /* #endregion */
 
   /* #region 数据操作 */
-  // 通过 AppStorage 里的 authyh_editing_id 找到账号，填充表单和只读参数。
+  // 通过 AppStorage 里的 tauthh_editing_id 找到账号，填充表单和只读参数。
   private async load(): Promise<void> {
-    const storedId: string | undefined = AppStorage.get<string>('authyh_editing_id');
+    const storedId: string | undefined = AppStorage.get<string>('tauthh_editing_id');
     this.editingId = storedId !== undefined ? storedId : '';
     if (this.editingId.length === 0) {
       this.errorText = '未找到要编辑的账号';

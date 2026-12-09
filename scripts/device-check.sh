@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEVECO_APP="${DEVECO_APP:-/Applications/DevEco-Studio.app}"
 HDC="$DEVECO_APP/Contents/sdk/default/openharmony/toolchains/hdc"
-BUNDLE="com.linksc.authyh"
+BUNDLE="com.linksc.tauthh"
 ABILITY="EntryAbility"
 
 if [ ! -x "$HDC" ]; then
@@ -50,7 +50,7 @@ echo "== 启动 TauthH =="
 sleep 3
 
 echo "== 关键日志（最近 200 行过滤） =="
-"$HDC" shell hilog -x 2>/dev/null | tail -200 | grep -iE "authyh|EntryAbility|error|exception" || echo "（暂无匹配日志，可能需要操作 App 产生日志）"
+"$HDC" shell hilog -x 2>/dev/null | tail -200 | grep -iE "tauthh|EntryAbility|error|exception" || echo "（暂无匹配日志，可能需要操作 App 产生日志）"
 
 echo ""
 echo "提示：在手机上操作一遍扫码添加/备份/应用锁，再执行 ./scripts/device-check.sh --no-install 抓日志。"

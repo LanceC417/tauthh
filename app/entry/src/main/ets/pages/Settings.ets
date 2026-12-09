@@ -301,7 +301,7 @@ struct Settings {
         this.appBuild = info.versionCode;
       }
     } catch (err) {
-      hilog.warn(0x0000, 'authyh', 'current bundle version unavailable');
+      hilog.warn(0x0000, 'tauthh', 'current bundle version unavailable');
     }
     this.loadSettings();
   }
@@ -327,7 +327,7 @@ struct Settings {
       this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
       this.destinationPushed = true;
     } catch (err) {
-      hilog.error(0x0000, 'authyh', 'push settings destination failed: %{public}s', (err as Error).message);
+      hilog.error(0x0000, 'tauthh', 'push settings destination failed: %{public}s', (err as Error).message);
     }
   }
 
@@ -564,7 +564,7 @@ struct Settings {
         savedPath = result.displayPath;
       } catch (dirErr) {
         // 默认目录不可用时退回系统文件选择器，避免备份流程完全失败
-        hilog.error(0x0000, 'authyh', 'default backup dir failed: %{public}s', (dirErr as Error).message);
+        hilog.error(0x0000, 'tauthh', 'default backup dir failed: %{public}s', (dirErr as Error).message);
         await saveBackupFile(this.appContext(), data);
         savedPath = '你选择的位置';
       }
@@ -874,7 +874,7 @@ struct Settings {
     }
     try {
       this.appContext().getApplicationContext().setColorMode(colorMode);
-      this.appContext().eventHub.emit('authyhThemeModeChanged', colorMode);
+      this.appContext().eventHub.emit('tauthhThemeModeChanged', colorMode);
     } catch (err) {
       this.statusText = '切换主题失败，请重试';
     }
