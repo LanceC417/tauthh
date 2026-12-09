@@ -26,3 +26,14 @@ app/build-profile.json5
 .DS_Store
 .idea/
 *.log
+
+# Native / preview 编译缓存与个人临时文件
+app/.clangd
+app/.clang-tidy
+app/entry/.cxx/
+app/entry/.preview/
+.memsearch/
+.tmp-*
+__pycache__/
+*.pyc
+*.class

@@ -20,12 +20,10 @@ const MATERIAL_API_VERSION: number = 26;
  */
 export class HomeSurfaceModifier implements AttributeModifier<RowAttribute> {
   private fallback: ResourceColor;
-  private ultraThin: boolean;
   private interactive: boolean;
 
-  constructor(fallback: ResourceColor, ultraThin: boolean, interactive: boolean) {
+  constructor(fallback: ResourceColor, interactive: boolean) {
     this.fallback = fallback;
-    this.ultraThin = ultraThin;
     this.interactive = interactive;
   }
 
@@ -34,11 +32,9 @@ export class HomeSurfaceModifier implements AttributeModifier<RowAttribute> {
       // 内层字面量 apiAvailable 用于消除编译期 API 兼容性告警，同时保证只在 26+ 执行。
       if (deviceInfo.apiAvailable('26.0.0')) {
         if (uiMaterial.isImmersiveMaterialSupported()) {
-          const materialStyle: uiMaterial.ImmersiveStyle =
-            this.ultraThin ? uiMaterial.ImmersiveStyle.ULTRA_THIN : uiMaterial.ImmersiveStyle.THIN;
           try {
             instance.systemMaterial(new uiMaterial.ImmersiveMaterial({
-              style: materialStyle,
+              style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
               interactive: this.interactive,
               lightEffect: this.interactive ? {} : undefined,
               applyShadow: false

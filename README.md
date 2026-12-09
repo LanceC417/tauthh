@@ -1,87 +1,35 @@
 # TauthH · 鸿蒙原生离线验证器
 
-> 纯 TOTP 两步验证工具：本地优先、零联网、界面极简。
-> 开发名原为 AuthyH。首发包名为 `com.linksc.tauthh`；旧测试包 `com.linksc.authyh` 可并存，账号通过加密 `.ahbk` 备份恢复。参见[迁移说明](docs/更换包名与账号迁移.md)。
-> 当前版本：**v0.5.5（build 1000043）**｜2026-12-08 · [版本更新记录](CHANGELOG.md)
->
-> 代码怎么看：先读 [docs/代码导读.md](docs/代码导读.md)（文件地图 + 启动/数据流 + 常见修改点）。
+TauthH 是一款无需注册、不联网的 HarmonyOS 双重验证工具。它在本机生成基于时间的一次性验证码（TOTP），支持扫码添加、加密备份和从其他验证器迁移。
 
-## 界面（早期模拟器示意，最新布局以 v0.5.5 为准）
+**首发候选：v0.5.6（build 1000055，已完成本轮真机验收，尚未上架）** · [版本记录](CHANGELOG.md) · [应用市场准备清单](docs/上架准备清单.md)
 
-| 列表模式 | 网格模式 |
-|---|---|
-| ![列表](docs/images/home-list.png) | ![网格](docs/images/home-grid.png) |
+## 功能
 
-| 添加账号 | 设置 | 设置底部（无白条） |
-|---|---|
-| ![设置](docs/images/settings.png) | ![设置底部](docs/images/settings-bottom.png) |
+- 相机扫描、从相册识别二维码、粘贴标准链接或手动输入密钥。相册只读取用户主动选中的图片。
+- 列表／卡片两种视图，支持搜索、置顶、多选和一键复制验证码。支持深色模式与受支持设备上的原生沉浸光感。
+- 本机应用锁和可选防截屏。账号密钥保存在系统安全存储。
+- 导出密码加密的 `.ahbk` 备份，并在设备上恢复；默认尝试保存在「下载/TauthH」。
+- 「设置 → 从其他验证器导入」支持 Google Authenticator 迁移二维码（含多页）、2FAS / Aegis 的受支持备份、Bitwarden Authenticator 的 JSON / CSV、Ente 文本及受支持的加密 v1 备份。先预览再确认写入，重复账号不覆盖。Ente 加密导入受备份参数和设备可用内存限制，可改用未加密文本导出。
+- 不支持 HOTP、Steam Guard 专用码、推送批准、无密码登录、云同步或 Authy/Microsoft Authenticator 专有备份的一键迁移。详见[格式与限制](docs/v0.5.6-迁移适配方案.md)和[后续兼容清单](docs/后续兼容清单.md)。
 
-## 设计原则（按你的反馈调整）
+## 旧测试版迁移
 
-- **纯 2FA 产品**：首页只有「左上角设置 / 右上角搜索 / 顶部中间列表-卡片切换 / 右下角添加」+ 账号卡片；
-- **原生悬浮布局**：顶部/底部不再使用实色背板，设置、搜索和添加使用同款原生沉浸光感；列表/卡片切换使用顶部胶囊，内容区预留首尾安全空间；
-- **不出现迁移入口**：首页、设置页均不再展示迁移相关功能（迁移代码保留，后续确有需要再在设置中开放）；
-- **不加多余交互**：点按复制验证码，长按进入多选；列表左滑编辑或删除，右滑置顶或取消置顶，删除均需确认；
-- **颜色统一**：状态栏、页面、底部导航区使用同一背景色，不再出现上下色差；
-- **排序默认按应用分组**：同一 App 的账号自动归组，置顶区内仍按 App 归组；
-- 无标题栏大标题、无账号数量副标题、无"本地存储"等冗余文案。
+开发名原为 AuthyH。现在的包名是 `com.linksc.tauthh`，旧测试包 `com.linksc.authyh` 可并存。换包名不会自动迁移账号或授权：先在旧版导出加密 `.ahbk`，再在 TauthH 恢复并核对验证码，最后再决定是否卸载旧版。见[迁移步骤](docs/更换包名与账号迁移.md)。
 
-## 已验证（本机鸿蒙模拟器：HarmonyOS 7.0.0 / API 26）
+## 验证与开发
 
-| 项 | 结果 |
-|---|---|
-| 安装启动 | ✅ 正常 |
-| 手动添加账号（RFC 测试密钥） | ✅ 成功写入系统安全存储（Asset Store） |
-| 验证码正确性 | ✅ 与独立计算（RFC 6238）**逐位一致** |
-| 列表/网格/搜索/设置/添加页 | ✅ 模拟器核对 |
-| 原生悬浮控件（搜索/设置/视图切换/添加） | ✅ 模拟器核对通过 |
-| 默认按应用分组排序 | ✅ Feishu / GitHub / GitHub / Google / OpenAI / OpenAI 相邻 |
-| 防截屏开关 | ✅ 开启后截图全黑，关闭后可截图；二维码始终强制禁止 |
-| 默认备份目录 | ✅ 首次导出创建应用目录并写入 `.ahbk`，设置页显示「下载/TauthH」 |
-| 空库报错 | ✅ 修复（“The asset is not found.” 已不再出现） |
-| 深色模式/主题色资源 | ✅ 资源齐全（`tools/check_theme.py` 0 缺失） |
-
-## 当前进度
-
-| 项 | 状态 |
-|---|---|
-| 核心算法（Base32/HOTP/TOTP/otpauth/GA 迁移解析） | ✅ 37 项 Node 测试全绿（RFC 4226/6238 官方向量） |
-| 账号存储（Asset Store Kit，AES-256-GCM） | ✅ 模拟器验证通过 |
-| 添加账号（扫码 / otpauth 粘贴 / 手动 Base32） | ✅ 已实现；应用内扫码已有真机验证 |
-| 账号列表（列表/网格、搜索、复制、滑动编辑/删除/置顶、长按多选、倒计时环） | ✅ 已按参考图重构 |
-| 加密备份导入导出 | ✅ 已实现；默认目录自动创建并复用（模拟器验证） |
-| 应用锁 / 可选防截屏 / 零联网 | ✅ 已实现 |
-| 迁移功能 | ⏸️ 代码保留但 **UI 不暴露**（按你的要求暂不做） |
-| 桌面图标长按 → 扫一扫 | ✅ 已接入系统扫码，模拟器已验证直达；不提供桌面服务卡片 |
-
-## 构建与测试
+本轮确认了候选 build 1000055；模拟器、合成测试样本和正式签名包的结果不能相互替代。上架前的包签名、商店支持范围等以[准备清单](docs/上架准备清单.md)为准。
 
 ```bash
-node tools/core.test.mjs                 # 37 项核心算法测试
-node tools/brand_icons.test.mjs          # 品牌图标包自检（121 个图标 + 映射样例）
-python3 tools/check_project.py           # 静态检查（0 ERROR / 0 WARN）
-./scripts/build.sh                       # debug HAP
-./scripts/build-release.sh               # release HAP
-./scripts/install.sh                     # 构建+安装+启动（需签名或模拟器）
-./scripts/device-check.sh                # 安装→清日志→启动→抓日志
+node tools/core.test.mjs
+node tools/home.test.mjs
+node tools/brand_icons.test.mjs
+node --test tools/migration.test.mjs tools/importFiles.test.mjs tools/enteImportFlow.test.mjs
+node --test tools/googleScanFlow.test.mjs tools/importPasswordDialog.test.mjs tools/importPickerFlow.test.mjs tools/photoQr.test.mjs
+python3 tools/check_project.py
+./scripts/build.sh
+./scripts/build-release.sh
 ```
 
-## 安全设计
-
-- 种子存系统 Asset Store（AES-256-GCM，安全环境），不写普通文件；
-- 零网络权限（`module.json5` 无 INTERNET）；
-- 防截屏是设置页开关（默认开启）：验证码页可拦截截屏/录屏；二维码页始终强制禁止；
-- 品牌图标完全离线内置，不请求任何网络图片；
-- 加密备份：PBKDF2-SHA256 30 万次 + AES-256-CBC + HMAC-SHA256，错误口令可检测。
-
-## 版本规划
-
-- **v0.5.5（当前）**：首页与设置交互打磨、桌面扫一扫、备份与隐私回归；
-- **v0.5.6（下一版）**：单独评估和实现验证器迁移兼容，不在当前版本开放入口；
-- **V1.0（自用稳定）**：备份导出后恢复、应用锁冷启动与取消认证、真机完整回归；
-- **V1.1**：上架准备（隐私政策、商店素材、免费上架 AppGallery）；
-- **V2.0**：可选 E2EE 云备份 / 多端同步（需备案与服务器）。
-
-## 说明
-
-调研与平台结论基于 2026-10-18 可获取的公开资料与官方文档；平台版本与政策可能变化，以华为官方最新文档与真机实测为准。
+源码入口见[代码导读](docs/代码导读.md)。加密导入的原生依赖及许可证见 [libsodium 说明](app/entry/src/main/cpp/vendor/README.md)。本仓库不保存发布签名材料、个人备份或测试设备的真实账号。

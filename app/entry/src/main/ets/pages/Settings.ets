@@ -15,7 +15,6 @@
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import {
   AccountRecord,
   OtpConfig,
@@ -47,7 +46,8 @@ import {
 } from '../lib/settings';
 import { isAutoTimeEnabled } from '../lib/timecheck';
 import { setWindowPrivacy } from '../lib/privacy';
-import { showPopupAlert, showPopupToast, titleBarMaterial, dialogMaterial } from '../lib/popupMaterial';
+import { showPopupAlert, showPopupToast, dialogMaterial } from '../lib/popupMaterial';
+import { HomeSurfaceModifier } from '../lib/homeSurface';
 /* #endregion */
 
 /* #region 备份密码弹窗 */
@@ -179,6 +179,19 @@ struct BackupPasswordDialog {
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
 const DESTINATION_NAME: string = 'SettingsContent';
 
+enum BackupOperation {
+  Idle,
+  SelfTest,
+  Export,
+  ChooseRestoreFile,
+  Decrypt,
+  Restore
+}
+
+// NavDestination 原生单行标题栏（不含状态栏安全区）。
+const SETTINGS_TITLE_BAR_HEIGHT: number = 56;
+const SETTINGS_BACK_SIZE: number = 40;
+
 @Entry
 @Component
 struct Settings {
@@ -186,7 +199,7 @@ struct Settings {
   // 安全区由 EntryAbility 写入 AppStorage
   @StorageLink('safeTop') safeTop: number = 0;
   @StorageLink('safeBottom') safeBottom: number = 0;
-  @State busy: boolean = false;
+  @State backupOperation: BackupOperation = BackupOperation.Idle;
   @State statusText: string = '';
   // 临时备份密码：只存在于本次弹窗会话，取消 / 返回键 / 离开页面时一律清空。
   @State passwordInput: string = '';
@@ -194,8 +207,8 @@ struct Settings {
   // 禁止截屏：默认开启；设置页本身不拦截截图，方便反馈问题
   @State screenshotBlocked: boolean = true;
   // Fallback is checked against the manifest by tools/check_project.py.
-  @State appVersion: string = 'v0.5.5';
-  private appBuild: number = 1000043;
+  @State appVersion: string = 'v0.5.6';
+  private appBuild: number = 1000055;
   @State lastBackupText: string = '尚未备份';
   @State autoTimeOn: boolean = true;
   @State themeMode: string = THEME_MODE_SYSTEM;
@@ -206,10 +219,9 @@ struct Settings {
   // 关闭只执行一次：官方返回键与系统返回键可能同时触发，避免连退两层。
   private closing: boolean = false;
   // 标题栏选项只构建一次：材质参数重复创建会触发系统重算。
-  private titleBarOptions: NavigationTitleOptions = {
-    backgroundColor: $r('app.color.page_bg')
-  };
-  private titleTextModifier: TextModifier = new TextModifier();
+  private titleBarOptions: NavigationTitleOptions = { barStyle: BarStyle.STACK };
+  private backSurface: HomeSurfaceModifier =
+    new HomeSurfaceModifier($r('app.color.surface_fallback_button'), true);
   private pendingBackup: Uint8Array | null = null;
   private pendingRestored: StoredAccount[] = [];
   // 密码已通过校验、正在走后续流程（导出 / 二次确认）：此时关闭弹窗不能清掉待确认数据。
@@ -285,13 +297,7 @@ struct Settings {
 
   /* #region 初始化与基础工具 */
   aboutToAppear(): void {
-    this.titleTextModifier.fontSize(24);
-    this.titleTextModifier.fontWeight(FontWeight.Bold);
-    this.titleTextModifier.fontColor($r('app.color.text_primary'));
-    this.titleBarOptions.mainTitleModifier = this.titleTextModifier;
-    // 标题栏起始内边距 12vp，与其它二级 / 三级页保持一致。
-    this.titleBarOptions.paddingStart = LengthMetrics.vp(12);
-    this.applyTitleMaterial();
+    this.applyTitleBlur();
     try {
       const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
@@ -312,7 +318,7 @@ struct Settings {
     this.ensureDestination();
   }
 
-  // 系统返回键：与官方返回键走同一出口。
+  // 系统返回键：与标题栏返回键走同一出口。
   onBackPress(): boolean {
     this.closePage();
     return true;
@@ -331,7 +337,7 @@ struct Settings {
     }
   }
 
-  // 统一关闭出口：官方返回键与系统返回键都走这里。
+  // 统一关闭出口：标题栏返回键与系统返回键都走这里。
   private closePage(): void {
     if (this.closing) {
       return;
@@ -340,9 +346,14 @@ struct Settings {
     this.getUIContext().getRouter().back();
   }
 
-  // API 26+：给官方返回键背板挂沉浸光感（标题栏材质生效范围＝返回键背板、menu 背板）。
-  private applyTitleMaterial(): void {
-    this.titleBarOptions.systemMaterial = titleBarMaterial();
+  // 与首页相同：滚动内容经过标题栏背后，不能同时配置会覆盖模糊的背景色。
+  // 返回控件继续使用与首页同款的原生光感材质，老系统仅回退标题栏背景。
+  private applyTitleBlur(): void {
+    if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0')) {
+      this.titleBarOptions.scrollEffectOptions = { scrollEffectType: ScrollEffectType.GRADUAL_BLUR };
+    } else {
+      this.titleBarOptions.backgroundColor = $r('app.color.surface_fallback_top');
+    }
   }
 
   aboutToDisappear(): void {
@@ -481,10 +492,10 @@ struct Settings {
 
   // 用 RFC 6238 官方向量自检 HMAC/TOTP 链路（当前未在 UI 暴露，保留给调试）。
   private async runSelfTest(): Promise<void> {
-    if (this.busy) {
+    if (this.backupOperation !== BackupOperation.Idle) {
       return;
     }
-    this.busy = true;
+    this.backupOperation = BackupOperation.SelfTest;
     this.statusText = '正在自检…';
     try {
       const secret: Uint8Array = base32Decode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
@@ -503,7 +514,7 @@ struct Settings {
     } catch (err) {
       this.statusText = '自检异常：' + (err as Error).message;
     } finally {
-      this.busy = false;
+      this.backupOperation = BackupOperation.Idle;
     }
   }
 
@@ -512,7 +523,7 @@ struct Settings {
   /* #region 备份与恢复 */
   // 打开“设置备份密码”弹窗；真正导出在 doExport。
   private startExport(): void {
-    if (this.busy) {
+    if (this.backupOperation !== BackupOperation.Idle) {
       return;
     }
     this.wipePasswordSession();
@@ -552,7 +563,7 @@ struct Settings {
   // 导出流程：读取账号 → 加密 → 写入默认目录（Download 下应用目录）。
   // 默认目录不可用时回退系统“另存为”选择器，保证备份能完成。
   private async doExport(password: string): Promise<void> {
-    this.busy = true;
+    this.backupOperation = BackupOperation.Export;
     this.statusText = '正在加密备份…';
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
@@ -580,17 +591,17 @@ struct Settings {
         this.statusText = '备份失败，请重试';
       }
     } finally {
-      this.busy = false;
+      this.backupOperation = BackupOperation.Idle;
       this.passwordInput = '';
     }
   }
 
   // 选择备份文件；文件读取成功后进入密码弹窗。
   private async startImport(): Promise<void> {
-    if (this.busy) {
+    if (this.backupOperation !== BackupOperation.Idle) {
       return;
     }
-    this.busy = true;
+    this.backupOperation = BackupOperation.ChooseRestoreFile;
     this.statusText = '';
     this.wipePasswordSession();
     try {
@@ -603,7 +614,7 @@ struct Settings {
         this.statusText = '无法读取备份文件，请重试。';
       }
     } finally {
-      this.busy = false;
+      this.backupOperation = BackupOperation.Idle;
     }
   }
 
@@ -615,7 +626,7 @@ struct Settings {
       return nothing;
     }
     const bytes: Uint8Array = this.pendingBackup;
-    this.busy = true;
+    this.backupOperation = BackupOperation.Decrypt;
     this.statusText = '正在解密备份…';
     try {
       const restored: StoredAccount[] = await decryptBackup(password, bytes);
@@ -639,7 +650,7 @@ struct Settings {
       };
       return failed;
     } finally {
-      this.busy = false;
+      this.backupOperation = BackupOperation.Idle;
       this.passwordInput = '';
     }
   }
@@ -674,7 +685,7 @@ struct Settings {
       return;
     }
     const restored: StoredAccount[] = this.pendingRestored;
-    this.busy = true;
+    this.backupOperation = BackupOperation.Restore;
     this.statusText = '正在恢复账号…';
     try {
       const existing: StoredAccount[] = await loadAllAccounts();
@@ -737,7 +748,7 @@ struct Settings {
     } catch (err) {
       this.statusText = '恢复失败：' + (err as Error).message;
     } finally {
-      this.busy = false;
+      this.backupOperation = BackupOperation.Idle;
       this.pendingRestored = [];
       this.pendingBackup = null;
     }
@@ -776,11 +787,15 @@ struct Settings {
     .onClick(action)
   }
 
-  // 备份账号行：busy 时显示“处理中…”，直接读取 this.busy 保证状态可刷新。
+  // 直接读取操作状态，只在执行该操作的行上显示进度。
   @Builder
-  backupActionRow() {
+  backupActionRow(isRestore: boolean) {
     Row() {
-      Text(this.busy ? '处理中…' : '备份账号')
+      Text(isRestore
+        ? (this.backupOperation === BackupOperation.ChooseRestoreFile ? '正在选择备份文件…'
+          : this.backupOperation === BackupOperation.Decrypt ? '正在解密备份…'
+          : this.backupOperation === BackupOperation.Restore ? '正在恢复账号…' : '从备份恢复')
+        : (this.backupOperation === BackupOperation.Export ? '正在备份账号…' : '备份账号'))
         .fontSize(15)
         .fontColor($r('app.color.text_primary'))
         .layoutWeight(1)
@@ -793,7 +808,11 @@ struct Settings {
     .height(52)
     .padding({ left: 16, right: 16 })
     .onClick(() => {
-      this.startExport();
+      if (isRestore) {
+        this.startImport();
+      } else {
+        this.startExport();
+      }
     })
   }
 
@@ -948,8 +967,48 @@ struct Settings {
   /* #endregion */
 
   /* #region build */
-  // 页面内容放进 NavDestination：官方返回键（左箭头 + 沉浸光感背板）才有确定性的拦截点。
-  // 只接 name：navDestination 的回调类型是 (name, param)，少参数函数可赋值；ArkTS 不支持 unknown 类型声明。
+  private titleBarHeight(): number {
+    return this.safeTop + SETTINGS_TITLE_BAR_HEIGHT;
+  }
+
+  // 原生 Navigation 仍绘制滚动模糊；标题布局像首页一样单独避让状态栏，
+  // 内容和模糊层不整体下移，返回键也不会压在时间与信号上。
+  @LocalBuilder
+  settingsTitleBar() {
+    Row({ space: 12 }) {
+      Row() {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(20)
+          .fontColor([$r('app.color.text_primary')])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+          .accessibilityLevel('no')
+      }
+      .width(SETTINGS_BACK_SIZE)
+      .height(SETTINGS_BACK_SIZE)
+      .borderRadius(SETTINGS_BACK_SIZE / 2)
+      .clip(true)
+      .justifyContent(FlexAlign.Center)
+      .attributeModifier(this.backSurface)
+      .focusable(true)
+      .onClick(() => {
+        this.closePage();
+      })
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText('返回')
+      .accessibilityLevel('yes')
+      Text('设置')
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.text_primary'))
+    }
+    .width('100%')
+    .height(this.titleBarHeight())
+    .padding({ left: 12, right: 12, top: this.safeTop })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  // 保留 NavDestination 的系统返回事件和单一路由出口。
+  // 只接 name：navDestination 的回调类型是 (name, param)，少参数函数可赋值。
   @Builder
   destinationBuilder(name: string) {
     if (name === DESTINATION_NAME) {
@@ -959,11 +1018,9 @@ struct Settings {
             // 备份：导出、恢复、上次备份时间（备份目录不展示，导出时固定写入「下载/TauthH」）
             this.sectionLabel('备份')
             Column() {
-              this.backupActionRow()
+              this.backupActionRow(false)
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
-              this.actionRow('从备份恢复', false, () => {
-                this.startImport();
-              })
+              this.backupActionRow(true)
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
               this.lastBackupRow()
             }
@@ -978,6 +1035,17 @@ struct Settings {
                 .width('100%')
                 .padding({ left: 6, top: 8 })
             }
+
+            // 迁移：从其他验证器导入（Google / 2FAS / Aegis / Bitwarden / Ente 文本）
+            this.sectionLabel('迁移')
+            Column() {
+              this.actionRow('从其他验证器导入', false, () => {
+                this.getUIContext().getRouter().pushUrl({ url: 'pages/Import' });
+              })
+            }
+            .width('100%')
+            .backgroundColor($r('app.color.card_bg'))
+            .borderRadius(16)
 
             // 安全：防截屏、应用锁
             this.sectionLabel('安全')
@@ -1013,15 +1081,17 @@ struct Settings {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          // 唯一的底部避让在滚动内容里，确保最后一行可滚到手势区上方。
-          .padding({ left: 20, right: 20, bottom: this.safeBottom + 12 })
+          // 标题栏覆盖 Scroll 而不是挤压它；首行初始避开标题，滚动后可以经过标题栏后方。
+          // 顶部让位放在 Scroll 的内容里，而不是固定占住状态栏的背景。
+          .padding({ left: 20, right: 20, top: this.titleBarHeight(),
+            bottom: this.safeBottom + 12 })
         }
         .width('100%')
         .height('100%')
         .scrollBar(BarState.Off)
       }
-      .title('设置', this.titleBarOptions)
-      .hideBackButton(false)
+      .title({ builder: this.settingsTitleBar, height: this.titleBarHeight() }, this.titleBarOptions)
+      .hideBackButton(true)
       .onBackPressed(() => {
         this.closePage();
         return true;
@@ -1032,7 +1102,7 @@ struct Settings {
 
   build() {
     Column() {
-      // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
+      // 根 Navigation 不设标题 + 隐藏返回键；可见标题由 NavDestination 承载。
       Navigation(this.pathStack) {
         Column()
           .width('100%')
@@ -1042,14 +1112,13 @@ struct Settings {
       .hideBackButton(true)
       .hideToolBar(true)
       .mode(NavigationMode.Stack)
+      .ignoreLayoutSafeArea()
       .width('100%')
       .height('100%')
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
-    .padding({ top: this.safeTop })
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
   /* #endregion */
 }

@@ -7,7 +7,9 @@
  * - HMAC 通过参数注入（设备侧用 cryptoFramework，测试侧用 node:crypto）。
  *
  * 覆盖：Base32 / Base64 编解码、RFC 4226 HOTP、RFC 6238 TOTP、
- *       otpauth:// URI 解析与生成、Google Authenticator 迁移二维码解析。
+ *       otpauth:// URI 解析与生成、Google Authenticator 迁移二维码解析、
+ *       迁移导入（otpauth 文本批量、Google 多页批次、Aegis 明文/加密保险库、
+ *       2FAS 明文/加密备份、Bitwarden Authenticator JSON/CSV、Ente 明文/加密探测）。
  *
  * 模块地图（按文件内顺序）：
  *   1. 通用校验 / Base32 / Base64 / UTF-8
@@ -16,6 +18,8 @@
  *   4. Google Authenticator 迁移 protobuf 解析
  *   5. 账号模型（AccountRecord / StoredAccount）
  *   6. 二进制元数据与备份载荷序列化
+ *   7. 迁移导入（文本 / Google 批次 / Aegis；Aegis 加密原语由设备侧注入）
+ *   8. 迁移导入：2FAS / Bitwarden / Ente（PBKDF2 / AES-GCM 原语由设备侧注入）
  *
  * 这个文件不依赖任何 HarmonyOS API，可以直接用 Node 跑测试。
  */
@@ -374,8 +378,8 @@ function hasParam(params: QueryParam[], key: string): boolean {
   return false;
 }
 
-/** 解析 otpauth://totp|hotp/...：兼容 label 里的 issuer:account 和 ?issuer= 参数。 */
-export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
+/** 解析 otpauth://totp|hotp/...：strict 模式拒绝未知参数、重复参数、越界配置和空密钥。 */
+function parseOtpAuthUriInternal(uri: string, strict: boolean): ParsedOtpAuth {
   const text: string = uri.trim();
   const prefix: string = 'otpauth://';
   if (text.indexOf(prefix) !== 0) {
@@ -405,6 +409,20 @@ export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
   }
 
   const params: QueryParam[] = parseQuery(query);
+  if (strict) {
+    const allowedParams: string[] = ['secret', 'issuer', 'algorithm', 'digits', 'period', 'counter', 'image'];
+    const seenParams: string[] = [];
+    for (let i = 0; i < params.length; i++) {
+      const key: string = params[i].key.toLowerCase();
+      if (allowedParams.indexOf(key) < 0) {
+        throw new Error('不支持的 otpauth 参数: ' + params[i].key);
+      }
+      if (seenParams.indexOf(key) >= 0) {
+        throw new Error('otpauth 参数重复: ' + params[i].key);
+      }
+      seenParams.push(key);
+    }
+  }
   if (hasParam(params, 'issuer')) {
     const issuerParam: string = findParam(params, 'issuer').trim();
     if (issuerParam.length > 0) {
@@ -423,29 +441,53 @@ export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
   if (hasParam(params, 'algorithm')) {
     algorithm = normalizeAlgorithm(findParam(params, 'algorithm'));
   }
+  const integerPattern: RegExp = /^\d+$/;
   let digits: number = 6;
   if (hasParam(params, 'digits')) {
-    const digitsValue: number = Number(findParam(params, 'digits'));
-    if (digitsValue >= 6 && digitsValue <= 8) {
+    const rawDigits: string = findParam(params, 'digits').trim();
+    const digitsValue: number = Number(rawDigits);
+    const validDigits: boolean = integerPattern.test(rawDigits) && digitsValue >= 6 && digitsValue <= 8;
+    if (strict && !validDigits) {
+      throw new Error('验证码位数不支持: ' + rawDigits + '（仅支持 6/7/8）');
+    }
+    if (validDigits) {
       digits = digitsValue;
     }
   }
   let period: number = 30;
   if (type === 'totp' && hasParam(params, 'period')) {
-    const periodValue: number = Number(findParam(params, 'period'));
-    if (periodValue >= 1 && periodValue <= 3600) {
+    const rawPeriod: string = findParam(params, 'period').trim();
+    const periodValue: number = Number(rawPeriod);
+    const validPeriod: boolean = integerPattern.test(rawPeriod) && periodValue >= 1 && periodValue <= 3600;
+    if (strict && !validPeriod) {
+      throw new Error('验证码周期不支持: ' + rawPeriod + '（仅支持 1-3600 秒）');
+    }
+    if (validPeriod) {
       period = periodValue;
     }
   }
   let counter: number = 0;
   if (type === 'hotp' && hasParam(params, 'counter')) {
-    const counterValue: number = Number(findParam(params, 'counter'));
-    if (counterValue >= 0 && Math.floor(counterValue) === counterValue) {
+    const rawCounter: string = findParam(params, 'counter').trim();
+    const counterValue: number = Number(rawCounter);
+    const validCounter: boolean = integerPattern.test(rawCounter) && counterValue <= 2147483647;
+    if (strict && !validCounter) {
+      throw new Error('HOTP 计数器不支持: ' + rawCounter);
+    }
+    if (validCounter) {
       counter = counterValue;
     }
   }
 
   const secret: Uint8Array = base32Decode(secretParam);
+  if (strict) {
+    if (secret.length === 0) {
+      throw new Error('otpauth 密钥为空或不是合法的 Base32');
+    }
+    if (secret.length > IMPORT_MAX_SECRET_BYTES) {
+      throw new Error('otpauth 密钥过长（超过 ' + String(IMPORT_MAX_SECRET_BYTES) + ' 字节）');
+    }
+  }
   return {
     type: type,
     issuer: issuer,
@@ -457,6 +499,16 @@ export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
     period: period,
     counter: counter
   };
+}
+
+/** 宽松解析：保留历史行为，供已有页面使用。 */
+export function parseOtpAuthUri(uri: string): ParsedOtpAuth {
+  return parseOtpAuthUriInternal(uri, false);
+}
+
+/** 严格解析：供迁移导入使用，拒绝未知/重复参数和越界配置。 */
+export function parseOtpAuthUriStrict(uri: string): ParsedOtpAuth {
+  return parseOtpAuthUriInternal(uri, true);
 }
 
 /** 生成 otpauth:// 链接（导出二维码/剪贴板用）。 */
@@ -1012,3 +1064,1666 @@ export function deserializeVault(bytes: Uint8Array): StoredAccount[] {
   return accounts;
 }
 /* #endregion */
+
+/* #region 迁移导入 */
+// ---------------------------------------------------------------------------
+// 迁移导入：otpauth 文本 / Google Authenticator 批次 / Aegis 明文与加密保险库
+//
+// 设计约束：
+// - 纯 TS，不依赖 HarmonyOS API；Aegis 的 scrypt / AES-GCM 由设备侧适配器注入；
+// - 不支持的来源必须显式报错或记为“跳过/不支持”，绝不静默变成默认 TOTP；
+// - 所有大小、行数、条目数、密钥长度上限都在这一层兜底，UI 只负责展示与确认。
+// ---------------------------------------------------------------------------
+
+export const IMPORT_MAX_TEXT_CHARS: number = 1024 * 1024;
+export const IMPORT_MAX_LINES: number = 20000;
+export const IMPORT_MAX_ITEMS: number = 1000;
+export const IMPORT_MAX_SECRET_BYTES: number = 1024;
+export const IMPORT_MAX_NAME_CHARS: number = 256;
+
+export const IMPORT_STATUS_IMPORTABLE: string = 'importable';
+export const IMPORT_STATUS_DUPLICATE: string = 'duplicate';
+export const IMPORT_STATUS_CONFLICT: string = 'conflict';
+export const IMPORT_STATUS_UNSUPPORTED: string = 'unsupported';
+
+/** 一个待导入条目：source 是给用户看的来源描述（第几行 / 第几页 / 第几个条目）。 */
+export interface ImportCandidate {
+  source: string;
+  parsed: ParsedOtpAuth;
+}
+
+/** 一个无法导入的条目（来源、展示名与可读原因）。 */
+export interface ImportSkip {
+  source: string;
+  name: string;
+  reason: string;
+}
+
+/** 单一来源的解析结果：候选条目 + 跳过条目。 */
+export interface ImportSourceResult {
+  candidates: ImportCandidate[];
+  skipped: ImportSkip[];
+}
+
+/** 预览计划中的一条：状态只取 IMPORT_STATUS_* 之一。 */
+export interface ImportPlanItem {
+  source: string;
+  name: string;
+  parsed: ParsedOtpAuth;
+  status: string;
+  reason: string;
+}
+
+/** 预览计划：计数用于页面顶部摘要，items 逐条展示。 */
+export interface ImportPlan {
+  items: ImportPlanItem[];
+  importableCount: number;
+  duplicateCount: number;
+  conflictCount: number;
+  unsupportedCount: number;
+  totalCount: number;
+}
+
+export function importedName(parsed: ParsedOtpAuth): string {
+  if (parsed.issuer.length > 0 && parsed.account.length > 0) {
+    return parsed.issuer + ' · ' + parsed.account;
+  }
+  if (parsed.issuer.length > 0) {
+    return parsed.issuer;
+  }
+  if (parsed.account.length > 0) {
+    return parsed.account;
+  }
+  return '未命名账号';
+}
+
+function sanitizeImportedName(value: string): string {
+  const trimmed: string = value.trim();
+  if (trimmed.length > IMPORT_MAX_NAME_CHARS) {
+    return trimmed.substring(0, IMPORT_MAX_NAME_CHARS);
+  }
+  return trimmed;
+}
+
+/** 身份键：类型 + 站点 + 账号 + 密钥 + 算法/位数/周期/计数器，用于判断“完全重复”。 */
+export function importIdentityKey(parsed: ParsedOtpAuth): string {
+  return parsed.type + '\u0001' + parsed.issuer + '\u0001' + parsed.account + '\u0001' +
+    parsed.secretBase32 + '\u0001' + parsed.algorithm + '\u0001' + String(parsed.digits) + '\u0001' +
+    String(parsed.period) + '\u0001' + String(parsed.counter);
+}
+
+function accountNameKey(issuer: string, account: string): string {
+  return issuer + '\u0001' + account;
+}
+
+function storedIdentityKey(stored: StoredAccount): string {
+  const record: AccountRecord = stored.record;
+  return record.type + '\u0001' + record.issuer + '\u0001' + record.account + '\u0001' +
+    base32Encode(stored.secret) + '\u0001' + record.algorithm + '\u0001' + String(record.digits) + '\u0001' +
+    String(record.period) + '\u0001' + String(record.counter);
+}
+
+function buildImportPlanItem(candidate: ImportCandidate, status: string, reason: string): ImportPlanItem {
+  return {
+    source: candidate.source,
+    name: importedName(candidate.parsed),
+    parsed: candidate.parsed,
+    status: status,
+    reason: reason
+  };
+}
+
+/**
+ * 生成导入预览计划：
+ * 1) 非 TOTP 条目标“不支持”；
+ * 2) 与已有账号身份键相同 → “完全重复”（导入时跳过，不写库）；
+ * 3) 与已有账号同名但参数不同 → “冲突”（不覆盖已有账号）；
+ * 4) 导入集内重复 / 同名冲突按同样规则标注。
+ */
+export function buildImportPlan(candidates: ImportCandidate[], existing: StoredAccount[]): ImportPlan {
+  const existingIdentities: string[] = [];
+  const existingNames: string[] = [];
+  for (let i = 0; i < existing.length; i++) {
+    existingIdentities.push(storedIdentityKey(existing[i]));
+    existingNames.push(accountNameKey(existing[i].record.issuer, existing[i].record.account));
+  }
+  const seenIdentities: string[] = [];
+  const seenNames: string[] = [];
+  const items: ImportPlanItem[] = [];
+  let importableCount: number = 0;
+  let duplicateCount: number = 0;
+  let conflictCount: number = 0;
+  let unsupportedCount: number = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate: ImportCandidate = candidates[i];
+    const parsed: ParsedOtpAuth = candidate.parsed;
+    let item: ImportPlanItem;
+    if (parsed.type !== 'totp') {
+      item = buildImportPlanItem(candidate, IMPORT_STATUS_UNSUPPORTED, '暂不支持 HOTP 类型验证码');
+      unsupportedCount = unsupportedCount + 1;
+    } else {
+      const identity: string = importIdentityKey(parsed);
+      const nameKey: string = accountNameKey(parsed.issuer, parsed.account);
+      if (existingIdentities.indexOf(identity) >= 0) {
+        item = buildImportPlanItem(candidate, IMPORT_STATUS_DUPLICATE, '与已有账号的密钥和参数完全相同，导入时跳过');
+        duplicateCount = duplicateCount + 1;
+      } else if (existingNames.indexOf(nameKey) >= 0) {
+        item = buildImportPlanItem(candidate, IMPORT_STATUS_CONFLICT, '已有同名账号但密钥或参数不同，不覆盖已有账号');
+        conflictCount = conflictCount + 1;
+      } else if (seenIdentities.indexOf(identity) >= 0) {
+        item = buildImportPlanItem(candidate, IMPORT_STATUS_DUPLICATE, '导入数据内完全重复，已合并为一条');
+        duplicateCount = duplicateCount + 1;
+      } else if (seenNames.indexOf(nameKey) >= 0) {
+        item = buildImportPlanItem(candidate, IMPORT_STATUS_CONFLICT, '导入数据内有同名但密钥或参数不同的条目');
+        conflictCount = conflictCount + 1;
+      } else {
+        item = buildImportPlanItem(candidate, IMPORT_STATUS_IMPORTABLE, '');
+        importableCount = importableCount + 1;
+        seenIdentities.push(identity);
+        seenNames.push(nameKey);
+      }
+    }
+    items.push(item);
+  }
+  return {
+    items: items,
+    importableCount: importableCount,
+    duplicateCount: duplicateCount,
+    conflictCount: conflictCount,
+    unsupportedCount: unsupportedCount,
+    totalCount: items.length
+  };
+}
+
+/** 由解析结果生成待写入的 StoredAccount（id / sortOrder / createdAt 由调用方提供）。 */
+export function buildImportedAccount(parsed: ParsedOtpAuth, id: string, sortOrder: number, createdAt: number): StoredAccount {
+  const record: AccountRecord = {
+    id: id,
+    issuer: parsed.issuer,
+    account: parsed.account,
+    algorithm: parsed.algorithm,
+    digits: parsed.digits,
+    period: parsed.period,
+    type: parsed.type,
+    counter: parsed.counter,
+    sortOrder: sortOrder,
+    iconKey: '',
+    createdAt: createdAt
+  };
+  return { record: record, secret: parsed.secret };
+}
+
+/**
+ * 逐行解析 otpauth:// 文本（粘贴的多行 URI）。
+ * - 空行忽略；BOM 忽略；
+ * - 非 otpauth:// 行记为跳过；
+ * - HOTP 记为跳过（导入先只支持 TOTP）；
+ * - 单行错误不中断整批，错误原因写进 skipped。
+ */
+export function parseOtpAuthText(text: string, sourceLabel: string): ImportSourceResult {
+  if (text.length === 0) {
+    throw new Error('粘贴的内容为空');
+  }
+  if (text.length > IMPORT_MAX_TEXT_CHARS) {
+    throw new Error('文本过大（超过 ' + String(IMPORT_MAX_TEXT_CHARS) + ' 字符）');
+  }
+  const lines: string[] = text.split('\n');
+  if (lines.length > IMPORT_MAX_LINES) {
+    throw new Error('文本行数过多（超过 ' + String(IMPORT_MAX_LINES) + ' 行）');
+  }
+  const candidates: ImportCandidate[] = [];
+  const skipped: ImportSkip[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line: string = lines[i].trim();
+    if (line.length === 0) {
+      continue;
+    }
+    if (line.charCodeAt(0) === 0xfeff) {
+      line = line.substring(1).trim();
+      if (line.length === 0) {
+        continue;
+      }
+    }
+    const lineLabel: string = sourceLabel + '第 ' + String(i + 1) + ' 行';
+    if (line.indexOf('otpauth://') !== 0) {
+      skipped.push({ source: lineLabel, name: '', reason: '不是 otpauth:// 链接' });
+      continue;
+    }
+    try {
+      const parsed: ParsedOtpAuth = parseOtpAuthUriStrict(line);
+      if (parsed.type !== 'totp') {
+        skipped.push({ source: lineLabel, name: importedName(parsed), reason: 'HOTP 类型验证码暂不支持' });
+        continue;
+      }
+      parsed.issuer = sanitizeImportedName(parsed.issuer);
+      parsed.account = sanitizeImportedName(parsed.account);
+      candidates.push({ source: lineLabel, parsed: parsed });
+    } catch (err) {
+      skipped.push({ source: lineLabel, name: '', reason: (err as Error).message });
+    }
+    if (candidates.length > IMPORT_MAX_ITEMS) {
+      throw new Error('导入条目超过上限（' + String(IMPORT_MAX_ITEMS) + ' 条）');
+    }
+  }
+  if (candidates.length === 0 && skipped.length === 0) {
+    throw new Error('文本里没有 otpauth:// 链接');
+  }
+  return { candidates: candidates, skipped: skipped };
+}
+
+/* endregion 迁移导入（文本部分） */
+
+// ---------------------------------------------------------------------------
+// Google Authenticator 多页迁移二维码：按批次收集，支持乱序/重复/缺页
+// ---------------------------------------------------------------------------
+
+export interface GoogleMigrationPage {
+  uri: string;
+  result: GoogleMigrationResult;
+}
+
+/** 批次聚合状态：baseMode 未知时无法判断缺页（0-based 与 1-based 的页序号都允许）。 */
+export interface GoogleBatchState {
+  version: number;
+  batchId: number;
+  batchSize: number;
+  rawPageIndexes: number[];
+  pageUris: string[];
+  pageAccounts: ParsedOtpAuth[][];
+  baseMode: string; // 'unknown' | 'zero' | 'one'
+  missingPages: number[];
+  duplicatePageIndexes: number[];
+  complete: boolean;
+  accounts: ParsedOtpAuth[];
+  duplicateAccounts: number;
+}
+
+function emptyGoogleBatchState(): GoogleBatchState {
+  return {
+    version: 0,
+    batchId: 0,
+    batchSize: 0,
+    rawPageIndexes: [],
+    pageUris: [],
+    pageAccounts: [],
+    baseMode: 'unknown',
+    missingPages: [],
+    duplicatePageIndexes: [],
+    complete: false,
+    accounts: [],
+    duplicateAccounts: 0
+  };
+}
+
+function validateGoogleMigrationResult(result: GoogleMigrationResult): void {
+  if (result.version !== 1) {
+    throw new Error('不支持的 Google 迁移数据版本: ' + String(result.version));
+  }
+  if (!(result.batchSize >= 1 && result.batchSize <= 50)) {
+    throw new Error('Google 迁移二维码的批次页数异常: ' + String(result.batchSize));
+  }
+  if (!(result.batchIndex >= 0 && result.batchIndex <= result.batchSize)) {
+    throw new Error('Google 迁移二维码的页序号异常: ' + String(result.batchIndex));
+  }
+  if (result.accounts.length > IMPORT_MAX_ITEMS) {
+    throw new Error('单张迁移二维码的账号数超过上限');
+  }
+}
+
+function normalizeGoogleAccount(parsed: ParsedOtpAuth): ParsedOtpAuth {
+  if (parsed.secret.length === 0) {
+    throw new Error('Google 迁移二维码里存在空密钥账号');
+  }
+  if (parsed.secret.length > IMPORT_MAX_SECRET_BYTES) {
+    throw new Error('Google 迁移二维码里存在超长密钥账号');
+  }
+  let account: string = parsed.account;
+  if (account.length === 0) {
+    account = parsed.issuer.length > 0 ? parsed.issuer : '未命名账号';
+  }
+  return {
+    type: parsed.type,
+    issuer: sanitizeImportedName(parsed.issuer),
+    account: sanitizeImportedName(account),
+    secretBase32: parsed.secretBase32,
+    secret: parsed.secret,
+    algorithm: parsed.algorithm,
+    digits: parsed.digits,
+    period: parsed.period,
+    counter: parsed.counter
+  };
+}
+
+function normalizeGooglePageAccounts(accounts: ParsedOtpAuth[]): ParsedOtpAuth[] {
+  const out: ParsedOtpAuth[] = [];
+  for (let i = 0; i < accounts.length; i++) {
+    out.push(normalizeGoogleAccount(accounts[i]));
+  }
+  return out;
+}
+
+function googlePageContentKey(accounts: ParsedOtpAuth[]): string {
+  const parts: string[] = [];
+  for (let i = 0; i < accounts.length; i++) {
+    parts.push(importIdentityKey(accounts[i]));
+  }
+  return parts.join('\n');
+}
+
+function finalizeGoogleBatchState(state: GoogleBatchState): GoogleBatchState {
+  let baseMode: string = 'unknown';
+  let hasZero: boolean = false;
+  let hasBatchSize: boolean = false;
+  for (let i = 0; i < state.rawPageIndexes.length; i++) {
+    const index: number = state.rawPageIndexes[i];
+    if (index === 0) {
+      hasZero = true;
+    }
+    if (index === state.batchSize) {
+      hasBatchSize = true;
+    }
+  }
+  if (hasZero) {
+    baseMode = 'zero';
+  } else if (hasBatchSize) {
+    baseMode = 'one';
+  }
+  if (baseMode === 'zero' && state.batchSize > 0) {
+    for (let i = 0; i < state.rawPageIndexes.length; i++) {
+      if (state.rawPageIndexes[i] === state.batchSize) {
+        throw new Error('页序号不一致（有的二维码从 0 开始编号，有的从 1 开始），请重新从第一张开始');
+      }
+    }
+  }
+  const missing: number[] = [];
+  if (baseMode === 'zero') {
+    for (let i = 0; i < state.batchSize; i++) {
+      if (state.rawPageIndexes.indexOf(i) < 0) {
+        missing.push(i);
+      }
+    }
+  } else if (baseMode === 'one') {
+    for (let i = 1; i <= state.batchSize; i++) {
+      if (state.rawPageIndexes.indexOf(i) < 0) {
+        missing.push(i);
+      }
+    }
+  }
+  const accounts: ParsedOtpAuth[] = [];
+  const identities: string[] = [];
+  let duplicateAccounts: number = 0;
+  for (let i = 0; i < state.pageAccounts.length; i++) {
+    for (let j = 0; j < state.pageAccounts[i].length; j++) {
+      const account: ParsedOtpAuth = state.pageAccounts[i][j];
+      const identity: string = importIdentityKey(account);
+      if (identities.indexOf(identity) >= 0) {
+        duplicateAccounts = duplicateAccounts + 1;
+      } else {
+        identities.push(identity);
+        accounts.push(account);
+      }
+    }
+  }
+  return {
+    version: state.version,
+    batchId: state.batchId,
+    batchSize: state.batchSize,
+    rawPageIndexes: state.rawPageIndexes,
+    pageUris: state.pageUris,
+    pageAccounts: state.pageAccounts,
+    baseMode: baseMode,
+    missingPages: missing,
+    duplicatePageIndexes: state.duplicatePageIndexes,
+    complete: baseMode !== 'unknown' && missing.length === 0,
+    accounts: accounts,
+    duplicateAccounts: duplicateAccounts
+  };
+}
+
+/** 新建批次状态（第一张二维码）。 */
+export function createGoogleBatchState(page: GoogleMigrationPage): GoogleBatchState {
+  return appendGoogleBatchPage(emptyGoogleBatchState(), page);
+}
+
+/**
+ * 追加一张迁移二维码：
+ * - 批次 ID / 页数不一致直接报错；
+ * - 同一页重复扫描：内容一致记为重复页，内容不一致报错；
+ * - 越过边界（0-based 出现 batchSize、1-based 出现 0）报错；
+ * - 返回新对象，不修改传入的 state。
+ */
+export function appendGoogleBatchPage(state: GoogleBatchState, page: GoogleMigrationPage): GoogleBatchState {
+  const result: GoogleMigrationResult = page.result;
+  validateGoogleMigrationResult(result);
+  const pageAccounts: ParsedOtpAuth[] = normalizeGooglePageAccounts(result.accounts);
+  const isEmptyState: boolean = state.batchSize === 0;
+  if (!isEmptyState) {
+    if (result.batchId !== state.batchId) {
+      throw new Error('这批二维码不属于同一迁移批次（批次 ID 不一致），请重新从第一张开始');
+    }
+    if (result.batchSize !== state.batchSize) {
+      throw new Error('这批二维码的页数不一致，请重新从第一张开始');
+    }
+  }
+  let duplicatePage: boolean = false;
+  let previousPageAccounts: ParsedOtpAuth[] = [];
+  let previousPageIndex: number = -1;
+  for (let i = 0; i < state.rawPageIndexes.length; i++) {
+    if (state.rawPageIndexes[i] === result.batchIndex) {
+      previousPageIndex = i;
+      previousPageAccounts = state.pageAccounts[i];
+      break;
+    }
+  }
+  if (previousPageIndex >= 0) {
+    if (googlePageContentKey(previousPageAccounts) === googlePageContentKey(pageAccounts)) {
+      duplicatePage = true;
+    } else {
+      throw new Error('同一页二维码的内容不一致，请重新扫描这一页');
+    }
+  }
+  const next: GoogleBatchState = {
+    version: result.version,
+    batchId: isEmptyState ? result.batchId : state.batchId,
+    batchSize: isEmptyState ? result.batchSize : state.batchSize,
+    rawPageIndexes: state.rawPageIndexes.slice(),
+    pageUris: state.pageUris.slice(),
+    pageAccounts: state.pageAccounts.slice(),
+    baseMode: state.baseMode,
+    missingPages: state.missingPages.slice(),
+    duplicatePageIndexes: state.duplicatePageIndexes.slice(),
+    complete: state.complete,
+    accounts: state.accounts.slice(),
+    duplicateAccounts: state.duplicateAccounts
+  };
+  if (duplicatePage) {
+    if (next.duplicatePageIndexes.indexOf(result.batchIndex) < 0) {
+      next.duplicatePageIndexes.push(result.batchIndex);
+    }
+  } else {
+    next.rawPageIndexes.push(result.batchIndex);
+    next.pageUris.push(page.uri);
+    next.pageAccounts.push(pageAccounts);
+  }
+  return finalizeGoogleBatchState(next);
+}
+
+/** 解析 otpauth-migration:// 链接并包装成一张迁移页。 */
+export function makeGoogleMigrationPage(uri: string): GoogleMigrationPage {
+  return { uri: uri, result: parseGoogleMigrationUri(uri) };
+}
+
+// ---------------------------------------------------------------------------
+// Aegis 保险库：明文 JSON 与密码加密（scrypt + AES-256-GCM）
+// 加密原语由设备侧注入，纯 TS 层只做格式解析、参数校验与条目转换。
+// ---------------------------------------------------------------------------
+
+export interface AegisCrypto {
+  scrypt(password: string, salt: Uint8Array, n: number, r: number, p: number, keySize: number): Promise<Uint8Array>;
+  aesGcmDecrypt(key: Uint8Array, nonce: Uint8Array, ciphertext: Uint8Array, tag: Uint8Array): Promise<Uint8Array>;
+}
+
+export interface AegisVaultInfo {
+  encrypted: boolean;
+  version: number;
+  slotTypes: number[];
+}
+
+interface AegisKeyParams {
+  nonce: string;
+  tag: string;
+}
+
+interface AegisSlot {
+  type: number;
+  uuid: string;
+  key: string;
+  key_params: AegisKeyParams;
+  n: number;
+  r: number;
+  p: number;
+  salt: string;
+}
+
+interface AegisHeader {
+  slots: AegisSlot[] | null;
+  params: AegisKeyParams | null;
+}
+
+interface AegisVaultFile {
+  version: number;
+  header: AegisHeader;
+  db: Object | string;
+}
+
+interface AegisEntryInfo {
+  secret: string;
+  algo: string;
+  digits: number;
+  period: number;
+  counter: number;
+}
+
+interface AegisEntry {
+  type: string;
+  name: string;
+  issuer: string;
+  info: AegisEntryInfo;
+}
+
+interface AegisContent {
+  version: number;
+  entries: AegisEntry[];
+}
+
+const AEGIS_MAX_VAULT_CHARS: number = 5 * 1024 * 1024;
+const AEGIS_MAX_ENTRIES: number = 5000;
+const AEGIS_SLOT_TYPE_PASSWORD: number = 1;
+const AEGIS_SLOT_TYPE_BIOMETRIC: number = 2;
+
+function parseAegisVaultFile(text: string): AegisVaultFile {
+  if (text.length === 0) {
+    throw new Error('Aegis 备份文件为空');
+  }
+  if (text.length > AEGIS_MAX_VAULT_CHARS) {
+    throw new Error('Aegis 备份文件过大（超过 5 MB）');
+  }
+  let raw: AegisVaultFile;
+  try {
+    raw = JSON.parse(text) as AegisVaultFile;
+  } catch (err) {
+    throw new Error('不是有效的 Aegis 备份文件（JSON 解析失败）');
+  }
+  if (raw === null || typeof raw !== 'object') {
+    throw new Error('不是有效的 Aegis 备份文件');
+  }
+  if (raw.version !== 1) {
+    throw new Error('不支持的 Aegis 备份版本: ' + String(raw.version));
+  }
+  if (raw.header === null || raw.header === undefined || typeof raw.header !== 'object') {
+    throw new Error('Aegis 备份缺少 header');
+  }
+  return raw;
+}
+
+function aegisSlots(vault: AegisVaultFile): AegisSlot[] {
+  const slots: AegisSlot[] | null = vault.header.slots;
+  if (slots === null || slots === undefined) {
+    return [];
+  }
+  return slots;
+}
+
+/** 只看格式，不尝试解密：给页面决定“要密码”还是直接预览。 */
+export function inspectAegisVault(text: string): AegisVaultInfo {
+  const vault: AegisVaultFile = parseAegisVaultFile(text);
+  const slots: AegisSlot[] = aegisSlots(vault);
+  const slotTypes: number[] = [];
+  for (let i = 0; i < slots.length; i++) {
+    if (typeof slots[i].type === 'number') {
+      slotTypes.push(slots[i].type);
+    }
+  }
+  return {
+    encrypted: slots.length > 0,
+    version: vault.version,
+    slotTypes: slotTypes
+  };
+}
+
+function aegisEntryToCandidate(entry: AegisEntry, index: number, sourceLabel: string): ImportCandidate {
+  const entryLabel: string = sourceLabel + '第 ' + String(index + 1) + ' 条';
+  const secret: Uint8Array = base32Decode(entry.info.secret);
+  if (secret.length === 0) {
+    throw new Error('密钥为空或不是合法的 Base32');
+  }
+  if (secret.length > IMPORT_MAX_SECRET_BYTES) {
+    throw new Error('密钥过长');
+  }
+  const algorithm: string = normalizeAlgorithm(entry.info.algo);
+  const digits: number = entry.info.digits;
+  if (!(Math.floor(digits) === digits && digits >= 6 && digits <= 8)) {
+    throw new Error('验证码位数不支持: ' + String(entry.info.digits) + '（仅支持 6/7/8）');
+  }
+  const period: number = entry.info.period;
+  if (!(Math.floor(period) === period && period >= 1 && period <= 3600)) {
+    throw new Error('验证码周期不支持: ' + String(entry.info.period) + '（仅支持 1-3600 秒）');
+  }
+  const issuer: string = sanitizeImportedName(typeof entry.issuer === 'string' ? entry.issuer : '');
+  let account: string = sanitizeImportedName(typeof entry.name === 'string' ? entry.name : '');
+  if (account.length === 0) {
+    account = issuer.length > 0 ? issuer : '未命名账号';
+  }
+  return {
+    source: entryLabel,
+    parsed: {
+      type: 'totp',
+      issuer: issuer,
+      account: account,
+      secretBase32: base32Encode(secret),
+      secret: secret,
+      algorithm: algorithm,
+      digits: digits,
+      period: period,
+      counter: 0
+    }
+  };
+}
+
+function aegisResultFromContent(content: AegisContent, sourceLabel: string): ImportSourceResult {
+  if (content === null || content === undefined || typeof content !== 'object') {
+    throw new Error('Aegis 备份内容不是有效对象');
+  }
+  if (typeof content.version === 'number' && (content.version < 1 || content.version > 3)) {
+    throw new Error('暂不支持该 Aegis 备份内容版本: ' + String(content.version));
+  }
+  const entries: AegisEntry[] = content.entries;
+  if (!Array.isArray(entries)) {
+    throw new Error('Aegis 备份内容缺少条目列表');
+  }
+  if (entries.length > AEGIS_MAX_ENTRIES) {
+    throw new Error('Aegis 备份条目过多（超过 ' + String(AEGIS_MAX_ENTRIES) + ' 条）');
+  }
+  const candidates: ImportCandidate[] = [];
+  const skipped: ImportSkip[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry: AegisEntry = entries[i];
+    const entryType: string = typeof entry.type === 'string' ? entry.type : '';
+    let displayName: string = '';
+    if (typeof entry.issuer === 'string' && entry.issuer.length > 0) {
+      displayName = entry.issuer;
+    }
+    if (typeof entry.name === 'string' && entry.name.length > 0) {
+      displayName = displayName.length > 0 ? displayName + ' · ' + entry.name : entry.name;
+    }
+    if (entryType !== 'totp') {
+      const typeLabel: string = entryType.length > 0 ? entryType : '未知';
+      skipped.push({
+        source: sourceLabel + '第 ' + String(i + 1) + ' 条',
+        name: displayName,
+        reason: 'Aegis 的 ' + typeLabel + ' 类型验证码暂不支持'
+      });
+      continue;
+    }
+    try {
+      candidates.push(aegisEntryToCandidate(entry, i, sourceLabel));
+    } catch (err) {
+      skipped.push({
+        source: sourceLabel + '第 ' + String(i + 1) + ' 条',
+        name: displayName,
+        reason: (err as Error).message
+      });
+    }
+  }
+  return { candidates: candidates, skipped: skipped };
+}
+
+/** 解析明文 Aegis 保险库（header.slots 为空）。 */
+export function parseAegisPlainVault(text: string): ImportSourceResult {
+  const vault: AegisVaultFile = parseAegisVaultFile(text);
+  const slots: AegisSlot[] = aegisSlots(vault);
+  if (slots.length > 0) {
+    throw new Error('这是加密的 Aegis 备份，请输入密码后导入');
+  }
+  if (typeof vault.db === 'string') {
+    throw new Error('Aegis 备份内容格式异常（明文备份的 db 应为 JSON 对象）');
+  }
+  let content: AegisContent;
+  try {
+    content = JSON.parse(JSON.stringify(vault.db)) as AegisContent;
+  } catch (err) {
+    throw new Error('Aegis 备份内容不是有效 JSON');
+  }
+  return aegisResultFromContent(content, 'Aegis 备份');
+}
+
+// Aegis defaults use 32 MiB at N=32768, r=8, p=1. Cap both memory and
+// total work on mobile; validating each input independently is not enough.
+export function aegisScryptMaxMemory(n: number, r: number, p: number): number {
+  if (!Number.isInteger(n) || n < 2 || n > 1048576 || (n & (n - 1)) !== 0 ||
+    !Number.isInteger(r) || r < 1 || r > 16 || !Number.isInteger(p) || p < 1 || p > 4) {
+    throw new Error('Aegis 备份的 scrypt 参数异常');
+  }
+  const budgetBytes: number = 128 * 1024 * 1024;
+  const workingBytes: number = 128 * n * r;
+  const maxMemory: number = workingBytes + 1024 * 1024;
+  if (maxMemory > budgetBytes || workingBytes * p > budgetBytes) {
+    throw new Error('此 Aegis 备份的 scrypt 参数超出移动设备支持范围，请从 Aegis 导出明文备份后重试');
+  }
+  return maxMemory;
+}
+
+function aegisCheckKdf(slot: AegisSlot): void {
+  aegisScryptMaxMemory(slot.n, slot.r, slot.p);
+  if (hexDecode(slot.salt).length < 8) {
+    throw new Error('Aegis 备份的 scrypt 盐值异常');
+  }
+}
+
+/** 用用户密码在本地打开加密 Aegis 保险库；密码错误时抛错且不产生任何写入。 */
+export async function decryptAegisVault(text: string, password: string, crypto: AegisCrypto): Promise<ImportSourceResult> {
+  const vault: AegisVaultFile = parseAegisVaultFile(text);
+  const slots: AegisSlot[] = aegisSlots(vault);
+  if (slots.length === 0) {
+    throw new Error('这是明文的 Aegis 备份，无需密码');
+  }
+  if (password.length === 0) {
+    throw new Error('请输入 Aegis 备份密码');
+  }
+  if (typeof vault.db !== 'string') {
+    throw new Error('Aegis 备份内容格式异常（加密备份的 db 应为 Base64 字符串）');
+  }
+  const params: AegisKeyParams | null = vault.header.params;
+  if (params === null || params === undefined || typeof params.nonce !== 'string' || typeof params.tag !== 'string') {
+    throw new Error('Aegis 备份缺少解密参数');
+  }
+  const passwordSlots: AegisSlot[] = [];
+  let hasBiometricSlot: boolean = false;
+  for (let i = 0; i < slots.length; i++) {
+    if (slots[i].type === AEGIS_SLOT_TYPE_PASSWORD) {
+      passwordSlots.push(slots[i]);
+    } else if (slots[i].type === AEGIS_SLOT_TYPE_BIOMETRIC) {
+      hasBiometricSlot = true;
+    }
+  }
+  if (passwordSlots.length === 0) {
+    if (hasBiometricSlot) {
+      throw new Error('该 Aegis 备份只能用系统生物识别解锁，TauthH 无法导入');
+    }
+    throw new Error('该 Aegis 备份没有可用的密码解锁方式');
+  }
+  const contentNonce: Uint8Array = hexDecode(params.nonce);
+  const contentTag: Uint8Array = hexDecode(params.tag);
+  const contentCiphertext: Uint8Array = base64Decode(vault.db);
+  let lastError: Error = new Error('密码错误，无法解密 Aegis 备份');
+  for (let i = 0; i < passwordSlots.length; i++) {
+    const slot: AegisSlot = passwordSlots[i];
+    try {
+      aegisCheckKdf(slot);
+      const salt: Uint8Array = hexDecode(slot.salt);
+      const wrappingKey: Uint8Array = await crypto.scrypt(password, salt, slot.n, slot.r, slot.p, 32);
+      const slotNonce: Uint8Array = hexDecode(slot.key_params.nonce);
+      const slotTag: Uint8Array = hexDecode(slot.key_params.tag);
+      const slotCiphertext: Uint8Array = hexDecode(slot.key);
+      const masterKey: Uint8Array = await crypto.aesGcmDecrypt(wrappingKey, slotNonce, slotCiphertext, slotTag);
+      const plaintext: Uint8Array = await crypto.aesGcmDecrypt(masterKey, contentNonce, contentCiphertext, contentTag);
+      const plaintextText: string = utf8Decode(plaintext);
+      let content: AegisContent;
+      try {
+        content = JSON.parse(plaintextText) as AegisContent;
+      } catch (err) {
+        throw new Error('Aegis 备份内容不是有效 JSON');
+      }
+      return aegisResultFromContent(content, 'Aegis 备份');
+    } catch (err) {
+      const message: string = (err as Error).message;
+      if (message.indexOf('不支持') >= 0 || message.indexOf('异常') >= 0 || message.indexOf('超出移动设备') >= 0) {
+        throw err;
+      }
+      lastError = err as Error;
+    }
+  }
+  throw new Error('密码错误，无法解密 Aegis 备份');
+}
+
+
+/* #region 迁移导入：2FAS / Bitwarden / Ente */
+// ---------------------------------------------------------------------------
+// 文件类迁移导入：2FAS（明文 + 密码加密）、Bitwarden Authenticator（JSON/CSV）、
+// Ente 明文导出与加密格式探测。
+//
+// 纯 TS 实现：密码学原语（PBKDF2 / AES-GCM）由设备侧注入，Node 测试时用 node:crypto。
+// 所有条目最终都转成 ImportCandidate，交给 buildImportPlan 统一去重/冲突分类。
+// ---------------------------------------------------------------------------
+
+/** 文件类导入的文本上限（字符数，约 16MB UTF-8 文本）。 */
+export const IMPORT_MAX_FILE_CHARS: number = 16 * 1024 * 1024;
+/** 文件类导入的条目上限（2FAS / Bitwarden / Aegis 共用）。 */
+export const IMPORT_MAX_FILE_ITEMS: number = 5000;
+
+export const IMPORT_FILE_2FAS: string = '2fas';
+export const IMPORT_FILE_BITWARDEN_JSON: string = 'bitwarden-json';
+export const IMPORT_FILE_BITWARDEN_CSV: string = 'bitwarden-csv';
+export const IMPORT_FILE_AEGIS: string = 'aegis';
+export const IMPORT_FILE_ENTE_ENCRYPTED: string = 'ente-encrypted';
+export const IMPORT_FILE_OTPAUTH_TEXT: string = 'otpauth-text';
+export const IMPORT_FILE_UNKNOWN: string = 'unknown';
+
+const TWO_FAS_MAX_SCHEMA: number = 4;
+const TWO_FAS_REFERENCE_CHARS: number = 256;
+const TWO_FAS_PBKDF2_ITERATIONS: number = 10000;
+const TWO_FAS_KEY_BYTES: number = 32;
+const TWO_FAS_IV_BYTES: number = 12;
+const TWO_FAS_TAG_BYTES: number = 16;
+
+/** 2FAS 加密字段的三段结构：base64(ct||tag):base64(salt):base64(iv)。 */
+export interface TwoFasDataEncrypted {
+  ctAndTag: Uint8Array;
+  salt: Uint8Array;
+  iv: Uint8Array;
+}
+
+/** 2FAS 加密备份解密所需的设备原语（注入以便 Node 测试）。 */
+export interface TwoFasCrypto {
+  pbkdf2Sha256(password: Uint8Array, salt: Uint8Array, iterations: number, keySize: number): Promise<Uint8Array>;
+  aesGcmDecrypt(key: Uint8Array, iv: Uint8Array, ctAndTag: Uint8Array): Promise<Uint8Array>;
+}
+
+/** 2FAS 备份概览：UI 用它决定是否需要密码、是否明文可直接解析。 */
+export interface TwoFasBackupInfo {
+  encrypted: boolean;
+  schemaVersion: number;
+  serviceCount: number;
+  groupCount: number;
+}
+
+interface TwoFasOtpJson {
+  link?: string;
+  label?: string;
+  account?: string;
+  issuer?: string;
+  digits?: number;
+  period?: number;
+  algorithm?: string;
+  counter?: number;
+  tokenType?: string;
+  source?: string;
+}
+
+interface TwoFasOrderJson {
+  position?: number;
+}
+
+interface TwoFasServiceJson {
+  name?: string;
+  secret?: string;
+  updatedAt?: number;
+  type?: string;
+  serviceTypeID?: string;
+  otp?: TwoFasOtpJson;
+  order?: TwoFasOrderJson;
+  groupId?: string;
+}
+
+interface TwoFasGroupJson {
+  id?: string;
+  name?: string;
+}
+
+interface TwoFasDocumentJson {
+  schemaVersion?: number;
+  appOrigin?: string;
+  appVersionCode?: number;
+  appVersionName?: string;
+  updatedAt?: number;
+  account?: string;
+  services?: TwoFasServiceJson[];
+  groups?: TwoFasGroupJson[];
+  servicesEncrypted?: string;
+  reference?: string;
+}
+
+interface BitwardenLoginJson {
+  totp?: string;
+  username?: string;
+}
+
+interface BitwardenItemJson {
+  id?: string;
+  name?: string;
+  type?: number;
+  favorite?: boolean;
+  login?: BitwardenLoginJson;
+}
+
+interface BitwardenDocumentJson {
+  encrypted?: boolean;
+  items?: BitwardenItemJson[];
+}
+
+interface EnteKdfParamsJson {
+  memLimit?: number;
+  opsLimit?: number;
+  salt?: string;
+}
+
+interface EnteDocumentJson {
+  version?: number;
+  kdfParams?: EnteKdfParamsJson;
+  encryptedData?: string;
+  encryptionNonce?: string;
+}
+
+/** Ente 加密导出探测结果：仅做格式校验，不解密。 */
+export interface EnteBackupInfo {
+  encrypted: boolean;
+  version: number;
+  memLimitBytes: number;
+  opsLimit: number;
+  supported: boolean;
+  reason: string;
+}
+
+function checkImportFileText(text: string, what: string): void {
+  if (text.length > IMPORT_MAX_FILE_CHARS) {
+    throw new Error(what + '过大（超过 ' + String(IMPORT_MAX_FILE_CHARS) + ' 字符）');
+  }
+}
+
+function stripLeadingBom(text: string): string {
+  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) {
+    return text.substring(1);
+  }
+  return text;
+}
+
+function parseJsonObject(text: string, label: string): object {
+  let value: object;
+  try {
+    value = JSON.parse(text) as object;
+  } catch (err) {
+    throw new Error('不是有效的' + label + '文件（JSON 解析失败）');
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('不是有效的' + label + '文件（顶层应为 JSON 对象）');
+  }
+  return value;
+}
+
+/** 2FAS 密码按 ASCII 语义编码（与 Android PBEKeySpec / iOS .ascii 一致）。 */
+function twoFasAsciiPassword(password: string): Uint8Array {
+  const bytes: Uint8Array = new Uint8Array(password.length);
+  for (let i = 0; i < password.length; i++) {
+    const code: number = password.charCodeAt(i);
+    if (code >= 0x80) {
+      throw new Error('2FAS 加密备份的密码只支持 ASCII 字符，请改用无特殊字符的密码重试');
+    }
+    bytes[i] = code;
+  }
+  return bytes;
+}
+
+/** 解析 base64(ct||tag):base64(salt):base64(iv) 三段结构。 */
+function parseTwoFasEncryptedField(value: string, label: string): TwoFasDataEncrypted {
+  const parts: string[] = value.split(':');
+  if (parts.length !== 3) {
+    throw new Error('2FAS 加密备份格式异常（' + label + ' 应为冒号分隔的 3 段）');
+  }
+  let ctAndTag: Uint8Array;
+  let salt: Uint8Array;
+  let iv: Uint8Array;
+  try {
+    ctAndTag = base64Decode(parts[0].trim());
+    salt = base64Decode(parts[1].trim());
+    iv = base64Decode(parts[2].trim());
+  } catch (err) {
+    throw new Error('2FAS 加密备份格式异常（' + label + ' 不是合法 Base64）');
+  }
+  if (ctAndTag.length <= TWO_FAS_TAG_BYTES) {
+    throw new Error('2FAS 加密备份密文过短（' + label + '）');
+  }
+  if (salt.length < 16 || salt.length > 1024) {
+    throw new Error('2FAS 加密备份的盐长度异常（' + label + '）');
+  }
+  if (iv.length !== TWO_FAS_IV_BYTES) {
+    throw new Error('2FAS 加密备份的 IV 长度异常（' + label + '）');
+  }
+  return { ctAndTag: ctAndTag, salt: salt, iv: iv };
+}
+
+function readTwoFasDocument(text: string): TwoFasDocumentJson {
+  checkImportFileText(text, '2FAS 备份');
+  const raw: object = parseJsonObject(stripLeadingBom(text), ' 2FAS 备份');
+  const doc: TwoFasDocumentJson = raw as TwoFasDocumentJson;
+  const schema: number = typeof doc.schemaVersion === 'number' ? doc.schemaVersion : 0;
+  if (!Number.isInteger(schema) || schema < 1) {
+    throw new Error('2FAS 备份缺少版本信息');
+  }
+  if (schema > TWO_FAS_MAX_SCHEMA) {
+    throw new Error('2FAS 备份版本过新（schemaVersion=' + String(schema) + '），请升级 TauthH');
+  }
+  return doc;
+}
+
+/** 识别 2FAS 备份：是否需要密码、schema 版本与条目数。 */
+export function inspectTwoFasBackup(text: string): TwoFasBackupInfo {
+  const doc: TwoFasDocumentJson = readTwoFasDocument(text);
+  const servicesEncrypted: string = typeof doc.servicesEncrypted === 'string' ? doc.servicesEncrypted.trim() : '';
+  const reference: string = typeof doc.reference === 'string' ? doc.reference.trim() : '';
+  const hasEncryptedField: boolean = servicesEncrypted.length > 0 || reference.length > 0;
+  if (hasEncryptedField && (servicesEncrypted.length === 0 || reference.length === 0)) {
+    throw new Error('2FAS 加密备份不完整（缺少 servicesEncrypted 或 reference）');
+  }
+  const services: TwoFasServiceJson[] = Array.isArray(doc.services) ? doc.services : [];
+  const groups: TwoFasGroupJson[] = Array.isArray(doc.groups) ? doc.groups : [];
+  return {
+    encrypted: hasEncryptedField,
+    schemaVersion: typeof doc.schemaVersion === 'number' ? doc.schemaVersion : 0,
+    serviceCount: services.length,
+    groupCount: groups.length
+  };
+}
+
+function twoFasServiceName(service: TwoFasServiceJson): string {
+  if (typeof service.name === 'string' && service.name.trim().length > 0) {
+    return service.name.trim().substring(0, IMPORT_MAX_NAME_CHARS);
+  }
+  if (service.otp !== undefined && service.otp !== null && typeof service.otp === 'object') {
+    const otp: TwoFasOtpJson = service.otp;
+    if (typeof otp.issuer === 'string' && otp.issuer.trim().length > 0) {
+      return otp.issuer.trim().substring(0, IMPORT_MAX_NAME_CHARS);
+    }
+  }
+  return '未命名账号';
+}
+
+function mapTwoFasService(service: TwoFasServiceJson): ParsedOtpAuth {
+  const otpValue: TwoFasOtpJson | undefined = service.otp;
+  if (otpValue === undefined || otpValue === null || typeof otpValue !== 'object') {
+    throw new Error('缺少 OTP 参数');
+  }
+  const otp: TwoFasOtpJson = otpValue;
+
+  const tokenType: string = typeof otp.tokenType === 'string' ? otp.tokenType.toUpperCase() : 'TOTP';
+  if (tokenType === 'STEAM') {
+    throw new Error('Steam 验证码暂不支持');
+  }
+  if (tokenType === 'HOTP') {
+    throw new Error('HOTP 计数器验证码暂不支持');
+  }
+  if (tokenType !== 'TOTP') {
+    throw new Error('未知验证码类型: ' + tokenType);
+  }
+
+  const rawSecret: string = typeof service.secret === 'string' ? service.secret.trim() : '';
+  if (rawSecret.length === 0) {
+    throw new Error('缺少密钥');
+  }
+  let secret: Uint8Array;
+  try {
+    secret = base32Decode(rawSecret);
+  } catch (err) {
+    throw new Error('密钥不是合法的 Base32: ' + (err as Error).message);
+  }
+  if (secret.length === 0) {
+    throw new Error('密钥为空');
+  }
+  if (secret.length > IMPORT_MAX_SECRET_BYTES) {
+    throw new Error('密钥过长（超过 ' + String(IMPORT_MAX_SECRET_BYTES) + ' 字节）');
+  }
+
+  let algorithm: string = 'SHA1';
+  if (typeof otp.algorithm === 'string' && otp.algorithm.trim().length > 0) {
+    algorithm = normalizeAlgorithm(otp.algorithm.trim());
+  }
+  let digits: number = 6;
+  if (otp.digits !== undefined && otp.digits !== null) {
+    const digitsValue: number = otp.digits;
+    if (!Number.isInteger(digitsValue) || digitsValue < 6 || digitsValue > 8) {
+      throw new Error('验证码位数不支持: ' + String(digitsValue) + '（仅支持 6/7/8）');
+    }
+    digits = digitsValue;
+  }
+  let period: number = 30;
+  if (otp.period !== undefined && otp.period !== null) {
+    const periodValue: number = otp.period;
+    if (!Number.isInteger(periodValue) || periodValue < 1 || periodValue > 3600) {
+      throw new Error('验证码周期不支持: ' + String(periodValue) + '（仅支持 1-3600 秒）');
+    }
+    period = periodValue;
+  }
+
+  let issuer: string = '';
+  if (typeof otp.issuer === 'string') {
+    issuer = otp.issuer.trim();
+  }
+  if (issuer.length === 0 && typeof service.name === 'string') {
+    issuer = service.name.trim();
+  }
+  let account: string = '';
+  if (typeof otp.account === 'string') {
+    account = otp.account.trim();
+  }
+  if (account.length === 0 && typeof otp.label === 'string') {
+    account = otp.label.trim();
+  }
+  if (issuer.length === 0 && account.length === 0) {
+    throw new Error('缺少账号名称');
+  }
+  return {
+    type: 'totp',
+    issuer: sanitizeImportedName(issuer),
+    account: sanitizeImportedName(account.length > 0 ? account : issuer),
+    secretBase32: base32Encode(secret),
+    secret: secret,
+    algorithm: algorithm,
+    digits: digits,
+    period: period,
+    counter: 0
+  };
+}
+
+function twoFasServicesToResult(services: TwoFasServiceJson[], sourceLabel: string): ImportSourceResult {
+  if (services.length > IMPORT_MAX_FILE_ITEMS) {
+    throw new Error('2FAS 备份条目过多（' + String(services.length) + ' 条，最多支持 ' + String(IMPORT_MAX_FILE_ITEMS) + ' 条）');
+  }
+  const ordered: TwoFasServiceJson[] = services.slice();
+  ordered.sort((a: TwoFasServiceJson, b: TwoFasServiceJson): number => {
+    const posA: number = a.order !== undefined && a.order !== null && typeof a.order.position === 'number' ? a.order.position : Number.MAX_SAFE_INTEGER;
+    const posB: number = b.order !== undefined && b.order !== null && typeof b.order.position === 'number' ? b.order.position : Number.MAX_SAFE_INTEGER;
+    return posA - posB;
+  });
+  const candidates: ImportCandidate[] = [];
+  const skipped: ImportSkip[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const source: string = sourceLabel + ' 第 ' + String(i + 1) + ' 条';
+    const name: string = twoFasServiceName(ordered[i]);
+    try {
+      candidates.push({ source: source, parsed: mapTwoFasService(ordered[i]) });
+    } catch (err) {
+      skipped.push({ source: source, name: name, reason: (err as Error).message });
+    }
+  }
+  return { candidates: candidates, skipped: skipped };
+}
+
+/** 解析 2FAS 明文备份（schemaVersion 1/3/4；v2 按旧形状 best-effort）。 */
+export function parseTwoFasPlain(text: string, sourceLabel: string): ImportSourceResult {
+  const doc: TwoFasDocumentJson = readTwoFasDocument(text);
+  const servicesEncrypted: string = typeof doc.servicesEncrypted === 'string' ? doc.servicesEncrypted.trim() : '';
+  const reference: string = typeof doc.reference === 'string' ? doc.reference.trim() : '';
+  if (servicesEncrypted.length > 0 || reference.length > 0) {
+    throw new Error('这是加密的 2FAS 备份，请输入备份密码');
+  }
+  const services: TwoFasServiceJson[] = Array.isArray(doc.services) ? doc.services : [];
+  return twoFasServicesToResult(services, sourceLabel);
+}
+
+/**
+ * 解密 2FAS 密码加密备份（PBKDF2-HMAC-SHA256 10000 次 + AES-256-GCM，无 AAD）。
+ * 先用 reference 校验密码，再解密 services；失败统一提示“密码错误或备份已损坏”。
+ */
+export async function decryptTwoFasBackup(text: string, password: string, crypto: TwoFasCrypto,
+  sourceLabel: string): Promise<ImportSourceResult> {
+  const doc: TwoFasDocumentJson = readTwoFasDocument(text);
+  const servicesEncrypted: string = typeof doc.servicesEncrypted === 'string' ? doc.servicesEncrypted.trim() : '';
+  const reference: string = typeof doc.reference === 'string' ? doc.reference.trim() : '';
+  if (servicesEncrypted.length === 0 || reference.length === 0) {
+    throw new Error('2FAS 加密备份不完整（缺少 servicesEncrypted 或 reference）');
+  }
+  if (password.length === 0) {
+    throw new Error('请输入 2FAS 备份密码');
+  }
+  const passwordBytes: Uint8Array = twoFasAsciiPassword(password);
+  const referenceParts: TwoFasDataEncrypted = parseTwoFasEncryptedField(reference, 'reference');
+  const servicesParts: TwoFasDataEncrypted = parseTwoFasEncryptedField(servicesEncrypted, 'services');
+
+  let referencePlain: Uint8Array;
+  try {
+    const referenceKey: Uint8Array = await crypto.pbkdf2Sha256(passwordBytes, referenceParts.salt, TWO_FAS_PBKDF2_ITERATIONS, TWO_FAS_KEY_BYTES);
+    referencePlain = await crypto.aesGcmDecrypt(referenceKey, referenceParts.iv, referenceParts.ctAndTag);
+  } catch (err) {
+    throw new Error('密码错误或备份已损坏');
+  }
+  if (utf8Decode(referencePlain).length !== TWO_FAS_REFERENCE_CHARS) {
+    throw new Error('密码错误或备份已损坏');
+  }
+
+  let plain: Uint8Array;
+  try {
+    const servicesKey: Uint8Array = await crypto.pbkdf2Sha256(passwordBytes, servicesParts.salt, TWO_FAS_PBKDF2_ITERATIONS, TWO_FAS_KEY_BYTES);
+    plain = await crypto.aesGcmDecrypt(servicesKey, servicesParts.iv, servicesParts.ctAndTag);
+  } catch (err) {
+    throw new Error('密码错误或备份已损坏');
+  }
+  let list: TwoFasServiceJson[];
+  try {
+    const parsed: object = JSON.parse(utf8Decode(plain)) as object;
+    if (!Array.isArray(parsed)) {
+      throw new Error('not array');
+    }
+    list = parsed as TwoFasServiceJson[];
+  } catch (err) {
+    throw new Error('2FAS 加密备份内容损坏（解密后不是服务列表）');
+  }
+  return twoFasServicesToResult(list, sourceLabel);
+}
+
+// ---------------------------------------------------------------------------
+// Bitwarden Authenticator：JSON / CSV 导出
+// ---------------------------------------------------------------------------
+
+function parseBitwardenTotp(totp: string, name: string): ParsedOtpAuth {
+  const value: string = totp.trim();
+  if (value.length === 0) {
+    throw new Error('不含验证码');
+  }
+  if (value.indexOf('steam://') === 0) {
+    throw new Error('Steam 验证码暂不支持');
+  }
+  if (value.indexOf('otpauth://') === 0) {
+    const parsed: ParsedOtpAuth = parseOtpAuthUriStrict(value);
+    if (parsed.type !== 'totp') {
+      throw new Error('HOTP 计数器验证码暂不支持');
+    }
+    parsed.issuer = sanitizeImportedName(parsed.issuer);
+    parsed.account = sanitizeImportedName(parsed.account);
+    return parsed;
+  }
+  let secret: Uint8Array;
+  try {
+    secret = base32Decode(value);
+  } catch (err) {
+    throw new Error('验证码既不是 otpauth:// 链接也不是合法 Base32 密钥');
+  }
+  if (secret.length === 0) {
+    throw new Error('验证码密钥为空');
+  }
+  if (secret.length > IMPORT_MAX_SECRET_BYTES) {
+    throw new Error('验证码密钥过长（超过 ' + String(IMPORT_MAX_SECRET_BYTES) + ' 字节）');
+  }
+  const issuer: string = sanitizeImportedName(name);
+  return {
+    type: 'totp',
+    issuer: issuer,
+    account: issuer.length > 0 ? issuer : '未命名账号',
+    secretBase32: base32Encode(secret),
+    secret: secret,
+    algorithm: 'SHA1',
+    digits: 6,
+    period: 30,
+    counter: 0
+  };
+}
+
+function bitwardenItemsToResult(items: BitwardenItemJson[], sourceLabel: string): ImportSourceResult {
+  if (items.length > IMPORT_MAX_FILE_ITEMS) {
+    throw new Error('Bitwarden 导出条目过多（' + String(items.length) + ' 条，最多支持 ' + String(IMPORT_MAX_FILE_ITEMS) + ' 条）');
+  }
+  const candidates: ImportCandidate[] = [];
+  const skipped: ImportSkip[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item: BitwardenItemJson = items[i];
+    const source: string = sourceLabel + ' 第 ' + String(i + 1) + ' 条';
+    const name: string = typeof item.name === 'string' ? item.name.trim().substring(0, IMPORT_MAX_NAME_CHARS) : '';
+    let totp: string = '';
+    if (item.login !== undefined && item.login !== null && typeof item.login === 'object') {
+      const login: BitwardenLoginJson = item.login;
+      if (typeof login.totp === 'string') {
+        totp = login.totp;
+      }
+    }
+    if (totp.trim().length === 0) {
+      skipped.push({ source: source, name: name, reason: '不含验证码' });
+      continue;
+    }
+    try {
+      candidates.push({ source: source, parsed: parseBitwardenTotp(totp, name) });
+    } catch (err) {
+      skipped.push({ source: source, name: name, reason: (err as Error).message });
+    }
+  }
+  return { candidates: candidates, skipped: skipped };
+}
+
+/** 解析 Bitwarden Authenticator JSON 导出（encrypted:false；密码库加密导出明确拒绝）。 */
+export function parseBitwardenJson(text: string, sourceLabel: string): ImportSourceResult {
+  checkImportFileText(text, 'Bitwarden 导出文件');
+  const raw: object = parseJsonObject(stripLeadingBom(text), ' Bitwarden 导出');
+  const doc: BitwardenDocumentJson = raw as BitwardenDocumentJson;
+  if (doc.encrypted === true) {
+    throw new Error('这是 Bitwarden 密码库的加密导出，不支持导入；请改用 Bitwarden Authenticator 的未加密导出文件');
+  }
+  if (doc.encrypted !== false) {
+    throw new Error('Bitwarden 导出文件缺少 encrypted 标记');
+  }
+  if (!Array.isArray(doc.items)) {
+    throw new Error('Bitwarden 导出文件缺少 items 列表');
+  }
+  return bitwardenItemsToResult(doc.items, sourceLabel);
+}
+
+/** RFC 4180 CSV 解析（支持双引号转义、CRLF、BOM）。 */
+function parseCsvRecords(text: string): string[][] {
+  const records: string[][] = [];
+  let record: string[] = [];
+  let field: string = '';
+  let inQuotes: boolean = false;
+  let i: number = 0;
+  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) {
+    i = 1;
+  }
+  while (i < text.length) {
+    const ch: string = text.charAt(i);
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < text.length && text.charAt(i + 1) === '"') {
+          field = field + '"';
+          i = i + 2;
+          continue;
+        }
+        inQuotes = false;
+        i = i + 1;
+        continue;
+      }
+      field = field + ch;
+      i = i + 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      i = i + 1;
+      continue;
+    }
+    if (ch === ',') {
+      record.push(field);
+      field = '';
+      i = i + 1;
+      continue;
+    }
+    if (ch === '\n') {
+      record.push(field);
+      records.push(record);
+      record = [];
+      field = '';
+      i = i + 1;
+      continue;
+    }
+    if (ch === '\r') {
+      i = i + 1;
+      continue;
+    }
+    field = field + ch;
+    i = i + 1;
+  }
+  if (field.length > 0 || record.length > 0) {
+    record.push(field);
+    records.push(record);
+  }
+  return records;
+}
+
+/** 解析 Bitwarden CSV 导出（官方 11 列与 Android 6 列表头缺陷均容忍）。 */
+export function parseBitwardenCsv(text: string, sourceLabel: string): ImportSourceResult {
+  checkImportFileText(text, 'Bitwarden CSV 导出文件');
+  const records: string[][] = parseCsvRecords(text);
+  if (records.length === 0) {
+    throw new Error('CSV 文件为空');
+  }
+  const header: string[] = records[0].map((value: string): string => value.trim().toLowerCase());
+  const totpIndex: number = header.indexOf('login_totp');
+  if (totpIndex < 0) {
+    throw new Error('CSV 缺少 login_totp 列，请改用 Bitwarden Authenticator 的 JSON 导出');
+  }
+  const nameIndex: number = header.indexOf('name');
+  if (records.length - 1 > IMPORT_MAX_FILE_ITEMS) {
+    throw new Error('Bitwarden CSV 行数过多（最多支持 ' + String(IMPORT_MAX_FILE_ITEMS) + ' 条）');
+  }
+  const candidates: ImportCandidate[] = [];
+  const skipped: ImportSkip[] = [];
+  for (let i = 1; i < records.length; i++) {
+    const row: string[] = records[i];
+    if (row.length === 1 && row[0].trim().length === 0) {
+      continue;
+    }
+    const source: string = sourceLabel + ' 第 ' + String(i) + ' 行';
+    let name: string = '';
+    if (nameIndex >= 0 && nameIndex < row.length) {
+      name = row[nameIndex].trim().substring(0, IMPORT_MAX_NAME_CHARS);
+    }
+    const totp: string = totpIndex < row.length ? row[totpIndex].trim() : '';
+    if (totp.length === 0) {
+      skipped.push({ source: source, name: name, reason: '不含验证码' });
+      continue;
+    }
+    try {
+      candidates.push({ source: source, parsed: parseBitwardenTotp(totp, name) });
+    } catch (err) {
+      skipped.push({ source: source, name: name, reason: (err as Error).message });
+    }
+  }
+  return { candidates: candidates, skipped: skipped };
+}
+
+// ---------------------------------------------------------------------------
+// Ente Auth：明文 .txt 导出解析 + 加密导出探测
+// ---------------------------------------------------------------------------
+
+/** 从 otpauth URI 中剔除 Ente 历史展示参数 codeDisplay。 */
+function stripCodeDisplayParam(uri: string): string {
+  const queryIndex: number = uri.indexOf('?');
+  if (queryIndex < 0) {
+    return uri;
+  }
+  const base: string = uri.substring(0, queryIndex);
+  const query: string = uri.substring(queryIndex + 1);
+  const segments: string[] = query.split('&');
+  const kept: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const segment: string = segments[i];
+    const eq: number = segment.indexOf('=');
+    const key: string = (eq >= 0 ? segment.substring(0, eq) : segment).toLowerCase();
+    if (key === 'codedisplay') {
+      continue;
+    }
+    if (segment.length > 0) {
+      kept.push(segment);
+    }
+  }
+  if (kept.length === 0) {
+    return base;
+  }
+  return base + '?' + kept.join('&');
+}
+
+/**
+ * 解析 Ente Auth 的明文 .txt 导出：逐行 otpauth URI，去掉历史 codeDisplay 参数，
+ * 兼容历史“逗号分隔”与带 BOM/双引号的备份行；非 otpauth 行记为跳过。
+ */
+export function parseEntePlaintextExport(text: string, sourceLabel: string): ImportSourceResult {
+  checkImportFileText(text, 'Ente 明文导出文件');
+  const rawLines: string[] = stripLeadingBom(text).split('\n');
+  const cleanedLines: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    let line: string = rawLines[i].trim();
+    if (line.length === 0) {
+      continue;
+    }
+    if (line.charAt(0) === '"' && line.charAt(line.length - 1) === '"' && line.length >= 2) {
+      line = line.substring(1, line.length - 1).trim();
+      if (line.length === 0) {
+        continue;
+      }
+    }
+    // 历史备份中可能用逗号连接多条 otpauth URI。
+    const parts: string[] = line.split(',');
+    const buffer: string[] = [];
+    for (let j = 0; j < parts.length; j++) {
+      const part: string = parts[j].trim();
+      if (part.indexOf('otpauth://') === 0) {
+        buffer.push(stripCodeDisplayParam(part));
+      }
+    }
+    if (buffer.length > 0) {
+      cleanedLines.push(buffer.join('\n'));
+      continue;
+    }
+    if (line.indexOf('otpauth://') === 0) {
+      cleanedLines.push(stripCodeDisplayParam(line));
+    } else {
+      cleanedLines.push(line);
+    }
+  }
+  if (cleanedLines.length === 0) {
+    throw new Error('Ente 明文导出文件里没有内容');
+  }
+  return parseOtpAuthText(cleanedLines.join('\n'), sourceLabel);
+}
+
+// Ente mobile default is 1 GiB / 4; CLI commonly uses 256 MiB / 16.
+const ENTE_MAX_MEMORY: number = 1024 * 1024 * 1024;
+const ENTE_MAX_OPS: number = 32;
+const ENTE_MAX_WORK: number = 4 * ENTE_MAX_MEMORY;
+const ENTE_MAX_CIPHERTEXT: number = 4 * IMPORT_MAX_TEXT_CHARS + 17;
+const ENTE_MAX_PASSWORD_BYTES: number = 1024;
+
+interface EnteEnvelope {
+  info: EnteBackupInfo;
+  salt: Uint8Array;
+  header: Uint8Array;
+  ciphertext: Uint8Array;
+}
+
+/** Open an authenticated secretstream blob in one operation; null means authentication failed. */
+export interface EnteCrypto {
+  open(password: Uint8Array, salt: Uint8Array, header: Uint8Array, ciphertext: Uint8Array,
+    memLimitBytes: number, opsLimit: number): Promise<Uint8Array | null>;
+}
+
+function readEnteEnvelope(text: string): EnteEnvelope {
+  checkImportFileText(text, 'Ente 备份');
+  const doc: EnteDocumentJson = parseJsonObject(stripLeadingBom(text), ' Ente 加密备份') as EnteDocumentJson;
+  const version: number = typeof doc.version === 'number' ? doc.version : -1;
+  if (!Number.isInteger(version) || version < 1) {
+    throw new Error('Ente 加密备份缺少有效版本');
+  }
+  if (version !== 1) {
+    const info: EnteBackupInfo = { encrypted: true, version: version, memLimitBytes: 0, opsLimit: 0,
+      supported: false, reason: '不支持的 Ente 备份版本（version=' + String(version) + '）' };
+    return { info: info, salt: new Uint8Array(0), header: new Uint8Array(0), ciphertext: new Uint8Array(0) };
+  }
+  const kdf: EnteKdfParamsJson | undefined = doc.kdfParams;
+  if (kdf === undefined || kdf === null || typeof kdf !== 'object' || Array.isArray(kdf)) {
+    throw new Error('Ente 加密备份缺少 kdfParams');
+  }
+  const memLimit: number = typeof kdf.memLimit === 'number' ? kdf.memLimit : 0;
+  const opsLimit: number = typeof kdf.opsLimit === 'number' ? kdf.opsLimit : 0;
+  if (!Number.isSafeInteger(memLimit) || memLimit < 8192 || memLimit % 1024 !== 0) {
+    throw new Error('Ente 加密备份的 KDF 内存参数无效');
+  }
+  if (!Number.isSafeInteger(opsLimit) || opsLimit < 1) {
+    throw new Error('Ente 加密备份的 KDF 迭代参数无效');
+  }
+  if (typeof kdf.salt !== 'string' || kdf.salt.length !== 24) {
+    throw new Error('Ente 加密备份的 salt 不是 16 字节 Base64');
+  }
+  const salt: Uint8Array = base64Decode(kdf.salt);
+  if (salt.length !== 16) {
+    throw new Error('Ente 加密备份的 salt 不是 16 字节 Base64');
+  }
+  if (typeof doc.encryptionNonce !== 'string' || doc.encryptionNonce.length !== 32) {
+    throw new Error('Ente 加密备份的 encryptionNonce 不是 24 字节 Base64');
+  }
+  const header: Uint8Array = base64Decode(doc.encryptionNonce);
+  if (header.length !== 24) {
+    throw new Error('Ente 加密备份的 encryptionNonce 不是 24 字节 Base64');
+  }
+  if (typeof doc.encryptedData !== 'string' || doc.encryptedData.length < 24) {
+    throw new Error('Ente 加密备份的 encryptedData 过短');
+  }
+  const maxEncoded: number = Math.ceil(ENTE_MAX_CIPHERTEXT / 3) * 4;
+  if (doc.encryptedData.length > maxEncoded) {
+    throw new Error('Ente 加密备份的密文过大');
+  }
+  const ciphertext: Uint8Array = base64Decode(doc.encryptedData);
+  if (ciphertext.length < 17 || ciphertext.length > ENTE_MAX_CIPHERTEXT) {
+    throw new Error('Ente 加密备份的密文大小无效');
+  }
+  const supported: boolean = memLimit <= ENTE_MAX_MEMORY && opsLimit <= ENTE_MAX_OPS &&
+    memLimit * opsLimit <= ENTE_MAX_WORK;
+  const info: EnteBackupInfo = { encrypted: true, version: version, memLimitBytes: memLimit, opsLimit: opsLimit,
+    supported: supported, reason: supported ? '' : 'Ente 加密备份的解密参数超出本机安全上限；请在 Ente Auth 中改用「导出文本 (.txt)」。' };
+  return { info: info, salt: salt, header: header, ciphertext: ciphertext };
+}
+
+/** Check syntax and safe bounds without running Argon2id. */
+export function inspectEnteBackup(text: string): EnteBackupInfo {
+  return readEnteEnvelope(text).info;
+}
+
+/** Authenticate first, then parse into the existing read-only import plan. */
+export async function decryptEnteBackup(text: string, password: string, crypto: EnteCrypto): Promise<ImportSourceResult> {
+  const envelope: EnteEnvelope = readEnteEnvelope(text);
+  if (!envelope.info.supported) {
+    throw new Error(envelope.info.reason);
+  }
+  if (password.length === 0 || password.length > ENTE_MAX_PASSWORD_BYTES) {
+    throw new Error('请输入有效的 Ente 导出密码');
+  }
+  const passwordBytes: Uint8Array = utf8Encode(password);
+  let plaintext: Uint8Array | null = null;
+  try {
+    if (passwordBytes.length > ENTE_MAX_PASSWORD_BYTES) {
+      throw new Error('Ente 导出密码过长');
+    }
+    plaintext = await crypto.open(passwordBytes, envelope.salt, envelope.header, envelope.ciphertext,
+      envelope.info.memLimitBytes, envelope.info.opsLimit);
+    if (plaintext === null) {
+      throw new Error('Ente 导出密码不正确，或备份已损坏');
+    }
+    if (plaintext.length + 17 !== envelope.ciphertext.length) {
+      throw new Error('Ente 备份解密结果大小无效');
+    }
+    return parseEntePlaintextExport(utf8Decode(plaintext), 'Ente 加密备份');
+  } finally {
+    passwordBytes.fill(0);
+    if (plaintext !== null) {
+      plaintext.fill(0);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 文件格式探测：一个入口决定交给哪个解析器
+// ---------------------------------------------------------------------------
+
+/** 根据内容粗判迁移文件格式（用于文件选择后的分发）。 */
+export function detectImportFileFormat(text: string): string {
+  const trimmed: string = stripLeadingBom(text).trim();
+  if (trimmed.length === 0) {
+    return IMPORT_FILE_UNKNOWN;
+  }
+  if (trimmed.charAt(0) === '{') {
+    const firstBrace: string = trimmed.substring(0, Math.min(trimmed.length, 4096));
+    if (firstBrace.indexOf('"kdfParams"') >= 0 && firstBrace.indexOf('"encryptedData"') >= 0) {
+      return IMPORT_FILE_ENTE_ENCRYPTED;
+    }
+    if (firstBrace.indexOf('"schemaVersion"') >= 0 &&
+      (firstBrace.indexOf('"services"') >= 0 || firstBrace.indexOf('"servicesEncrypted"') >= 0)) {
+      return IMPORT_FILE_2FAS;
+    }
+    if (firstBrace.indexOf('"encrypted"') >= 0 && firstBrace.indexOf('"items"') >= 0) {
+      return IMPORT_FILE_BITWARDEN_JSON;
+    }
+    if (firstBrace.indexOf('"header"') >= 0 && firstBrace.indexOf('"db"') >= 0) {
+      return IMPORT_FILE_AEGIS;
+    }
+    return IMPORT_FILE_UNKNOWN;
+  }
+  const lines: string[] = trimmed.split('\n');
+  let firstNonEmpty: string = '';
+  let hasOtpAuthLine: boolean = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line: string = lines[i].trim();
+    if (line.length === 0) {
+      continue;
+    }
+    if (firstNonEmpty.length === 0) {
+      firstNonEmpty = line;
+    }
+    if (line.indexOf('otpauth://') === 0 || line.indexOf(',otpauth://') >= 0) {
+      hasOtpAuthLine = true;
+    }
+  }
+  // Bitwarden CSV 的 login_totp 单元格本身就是 otpauth:// 链接，必须先按表头判定 CSV。
+  const headerLower: string = firstNonEmpty.toLowerCase();
+  if (headerLower.indexOf('login_totp') >= 0 && headerLower.indexOf(',') >= 0) {
+    return IMPORT_FILE_BITWARDEN_CSV;
+  }
+  if (hasOtpAuthLine) {
+    return IMPORT_FILE_OTPAUTH_TEXT;
+  }
+  return IMPORT_FILE_UNKNOWN;
+}
+
+/* endregion 迁移导入：2FAS / Bitwarden / Ente */

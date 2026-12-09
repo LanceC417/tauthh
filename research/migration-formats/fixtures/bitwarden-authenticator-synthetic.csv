@@ -1,0 +1,4 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+,0,1,GitHub,,0,,https://github.com,alice@example.com,,otpauth://totp/GitHub:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA1&digits=6&period=30
+,1,1,Example Bank,,0,,,bob@example.com,,otpauth://totp/Example%20Bank:bob@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example%20Bank&algorithm=SHA256&digits=8&period=60
+,0,1,No TOTP,,0,,,nobody@example.com,,

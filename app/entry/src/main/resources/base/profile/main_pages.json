@@ -4,6 +4,7 @@
     "pages/AddAccount",
     "pages/Settings",
     "pages/Migration",
-    "pages/EditAccount"
+    "pages/EditAccount",
+    "pages/Import"
   ]
 }

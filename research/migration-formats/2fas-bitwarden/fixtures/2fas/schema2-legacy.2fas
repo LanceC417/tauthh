@@ -1,0 +1,31 @@
+{
+  "appOrigin": "ios",
+  "appVersionCode": 200209,
+  "appVersionName": "2.2.9",
+  "schemaVersion": 2,
+  "services": [
+    {
+      "name": "GitHub",
+      "secret": "JBSWY3DPEHPK3PXP",
+      "type": "GitHub",
+      "order": {
+        "position": 0
+      },
+      "otp": {
+        "account": "alice@example.com",
+        "issuer": "GitHub",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP"
+      },
+      "updatedAt": 1735689600000,
+      "icon": {
+        "selected": "Brand",
+        "brand": {
+          "id": "GitHub"
+        }
+      }
+    }
+  ]
+}

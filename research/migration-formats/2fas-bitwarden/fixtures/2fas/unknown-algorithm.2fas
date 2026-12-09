@@ -1,0 +1,25 @@
+{
+  "services": [
+    {
+      "name": "Old Service",
+      "secret": "JBSWY3DPEHPK3PXP",
+      "updatedAt": 1735689600000,
+      "otp": {
+        "issuer": "Old",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "MD5",
+        "tokenType": "TOTP"
+      },
+      "order": {
+        "position": 0
+      }
+    }
+  ],
+  "groups": [],
+  "updatedAt": 1735689600000,
+  "schemaVersion": 4,
+  "appVersionCode": 6010000,
+  "appVersionName": "6.1.0",
+  "appOrigin": "android"
+}

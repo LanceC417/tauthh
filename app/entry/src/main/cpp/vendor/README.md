@@ -1,0 +1,12 @@
+# Native dependency: libsodium 1.0.22
+
+The compressed archive is the unmodified upstream [libsodium 1.0.22 source release](https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz), not a prebuilt binary. SHA‑256: `adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349`. CMake verifies that hash and extracts the archive inside its build directory. No dependency download, package registry or shell command is invoked by the HAP build. License: ISC; the original license is here and is also included under `resources/rawfile/licenses/libsodium.txt` in the HAP.
+
+The CMake source list takes the pinned upstream Makefile.am base list (before its first feature conditional), with the upstream portable Salsa20, randombytes and arm64 Argon2 NEON pieces. It uses only the static library internally and discards unused functions at link time. Native ABIs in TauthH's HarmonyOS HAP are arm64-v8a (devices) and x86_64 (emulator); the HarmonyOS packager rejects armeabi-v7a. No change to the app's minimum SDK. Device categories without HiDebug are still able to use other imports; encrypted Ente offers the text-export fallback.
+
+The bridge validates the Ente v1 salt/secretstream header and native bounds again before work: 1 GiB RAM, at most 32 iterations, at most 4 GiB × iteration-work units, one decryption job for this process, no more than about 4 MiB of ciphertext. It checks both system headroom and available **process** RSS/VSS budget before Argon2id; jobs over 256 MiB require the OS to report an RSS limit that leaves headroom. A backup at Ente's 1 GiB tier can therefore work only on a device that reports and satisfies this margin. Files and passwords never leave the process. The standard legacy single MESSAGE tag is accepted as well as FINAL, after verifying the complete authenticated message.
+
+Baseline:
+- `node tools/importFiles.test.mjs` checks bounded vs malformed envelopes, password failure, and clearing mutable password/plaintext buffers.
+- `python3 tools/ente_native_compat.test.py` builds the same byte-for-byte C wrapper on the host and checks fixture compatibility, wrong password, tampering and budget. The small synthetic fixture was also independently decrypted by the official Ente CLI v0.3.0; it is not evidence that the usual high-memory mobile export can run on every phone.
+- DevEco builds the native bridge for both packaged ABIs. Actual HiDebug limits, time, and memory for high-cost imports must be verified on the release devices before advertising broad coverage.

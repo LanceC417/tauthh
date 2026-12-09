@@ -5,6 +5,8 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {}
+  "dependencies": {
+    "libtauthh_ente.so": "file:./src/main/cpp/types/libtauthh_ente"
+  }
 }
 

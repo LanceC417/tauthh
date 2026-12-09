@@ -1,8 +1,9 @@
 // 添加账号页
 //
-// 两种入口：
+// 三种入口：
 // 1. 扫码：申请相机权限 → 系统扫一扫 → 解析 otpauth://；
-// 2. 手动：输入站点/账号/Base32 密钥。
+// 2. 相册：系统选择一张图片，本机识别账号绑定或迁移二维码；
+// 3. 手动：输入站点/账号/Base32 密钥。
 //
 // 顶部关闭（官方控件，不是自绘按钮）：
 // - 页面内容放在 NavDestination 里，标题栏由系统渲染，关闭控件就是官方返回键，图标换成 X；
@@ -27,11 +28,13 @@ import {
   ParsedOtpAuth,
   StoredAccount,
   base32Decode,
+  buildImportedAccount,
   generateAccountId,
-  parseOtpAuthUri,
+  parseOtpAuthUriStrict,
   validateOtpConfig
 } from '../lib/totp';
 import { addAccount, loadAllAccounts } from '../lib/storage';
+import { pickPhotoQr } from '../lib/photoQr';
 import { setWindowPrivacy } from '../lib/privacy';
 import { isScreenshotBlocked } from '../lib/settings';
 import { showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
@@ -53,6 +56,7 @@ struct AddAccount {
   @State secretText: string = '';
   @State errorText: string = '';
   @State busy: boolean = false;
+  @State choosingPhoto: boolean = false;
   @State quickScanOpening: boolean = false;
   private fromLauncher: boolean = false;
   private autoScanStarted: boolean = false;
@@ -176,6 +180,13 @@ struct AddAccount {
     return record;
   }
 
+  // 用协议参数（算法/位数/周期）完整构造记录，避免扫码保存时被默认值覆盖。
+  private buildRecordFromParsed(parsed: ParsedOtpAuth): AccountRecord {
+    const now: number = Date.now();
+    const stored: StoredAccount = buildImportedAccount(parsed, generateAccountId(now, Math.random()), now, now);
+    return stored.record;
+  }
+
   // 简单去重：issuer + account 完全相同视为已存在；读取失败时按“不存在”继续。
   private async existsAccount(issuer: string, account: string): Promise<boolean> {
     try {
@@ -191,14 +202,32 @@ struct AddAccount {
     return false;
   }
 
-  // 处理扫码结果：只接受 otpauth:// + TOTP；解析成功后写入 Asset Store。
+  // 处理扫码结果：Google 迁移二维码转交导入页；普通 otpauth 严格解析并保留协议参数。
   private async handleScanValue(value: string): Promise<void> {
     const text: string = value.trim();
+    if (text.indexOf('otpauth-migration://') === 0) {
+      this.errorText = '';
+      try {
+        await this.getUIContext().getRouter().replaceUrl({
+          url: 'pages/Import',
+          params: { googleMigrationUri: text, from: 'scan' }
+        });
+      } catch (err) {
+        this.errorText = '打开迁移导入失败，请稍后重试';
+      }
+      return;
+    }
     if (text.indexOf('otpauth://') !== 0) {
       this.errorText = '无法识别的二维码，请扫描网站两步验证设置里的二维码';
       return;
     }
-    const parsed: ParsedOtpAuth = parseOtpAuthUri(text);
+    let parsed: ParsedOtpAuth;
+    try {
+      parsed = parseOtpAuthUriStrict(text);
+    } catch (err) {
+      this.errorText = '二维码内容无法导入：' + (err as Error).message;
+      return;
+    }
     if (parsed.type !== 'totp') {
       this.errorText = '暂不支持 HOTP 类型验证码';
       return;
@@ -207,7 +236,7 @@ struct AddAccount {
       this.errorText = '该账号已存在';
       return;
     }
-    const record: AccountRecord = this.buildRecord(parsed.issuer, parsed.account);
+    const record: AccountRecord = this.buildRecordFromParsed(parsed);
     const stored: StoredAccount = {
       record: record,
       secret: parsed.secret
@@ -259,6 +288,28 @@ struct AddAccount {
     } finally {
       this.busy = false;
       this.quickScanOpening = false;
+    }
+  }
+
+  private async scanFromAlbum(): Promise<void> {
+    if (this.busy || this.closing) {
+      return;
+    }
+    this.busy = true;
+    this.choosingPhoto = true;
+    this.errorText = '';
+    try {
+      const value: string | null = await pickPhotoQr(false);
+      if (value !== null && !this.closing) {
+        await this.handleScanValue(value);
+      }
+    } catch (err) {
+      if (!this.closing) {
+        this.errorText = (err as Error).message;
+      }
+    } finally {
+      this.choosingPhoto = false;
+      this.busy = false;
     }
   }
 
@@ -374,68 +425,95 @@ struct AddAccount {
   // 扫码模式内容：说明 + 扫码按钮 + 切换手动输入。
   @Builder
   scanContent() {
-    Column() {
-      Text('扫描网站开启两步验证时显示的二维码')
-        .fontSize(15)
-        .fontColor($r('app.color.text_secondary'))
-        .width('100%')
-        .padding({ left: 22, right: 22, top: 8 })
-
-      Blank()
-
+    Scroll() {
       Column() {
-        Image($r('app.media.ic_scan'))
-          .width(76)
-          .height(76)
-          .fillColor($r('app.color.accent'))
-      }
-      .width(190)
-      .height(190)
-      .borderRadius(95)
-      .backgroundColor($r('app.color.card_bg'))
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-
-      Text('将二维码放入取景框内即可自动识别')
-        .fontSize(12)
-        .fontColor($r('app.color.text_tertiary'))
-        .margin({ top: 14 })
-
-      Blank()
-
-      if (this.errorText.length > 0) {
-        Text(this.errorText)
-          .fontSize(13)
-          .fontColor($r('app.color.danger'))
+        Text('扫描网站两步验证二维码，也可从相册选图识别')
+          .fontSize(15)
+          .fontColor($r('app.color.text_secondary'))
           .width('100%')
-          .textAlign(TextAlign.Center)
-          .margin({ bottom: 10 })
+          .padding({ left: 22, right: 22, top: 8 })
+
+        Blank(24)
+
+        Column() {
+          Image($r('app.media.ic_scan'))
+            .width(76)
+            .height(76)
+            .fillColor($r('app.color.accent'))
+        }
+        .width(190)
+        .height(190)
+        .borderRadius(95)
+        .backgroundColor($r('app.color.card_bg'))
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+
+        Text('将二维码放入取景框内即可自动识别')
+          .fontSize(12)
+          .fontColor($r('app.color.text_tertiary'))
+          .margin({ top: 14 })
+
+        Blank(24)
+
+        if (this.errorText.length > 0) {
+          Text(this.errorText)
+            .fontSize(13)
+            .fontColor($r('app.color.danger'))
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .margin({ bottom: 10 })
+        }
+
+        Button(this.busy && !this.choosingPhoto ? '正在打开相机…' : '扫描二维码')
+          .width('100%')
+          .height(52)
+          .borderRadius(14)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .fontSize(16)
+          .enabled(!this.busy)
+          .onClick(() => {
+            this.scan();
+          })
+
+        Button(this.choosingPhoto ? '正在识别…' : '从相册识别二维码', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .fontSize(16)
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.busy)
+          .margin({ top: 4 })
+          .onClick(() => {
+            this.scanFromAlbum();
+          })
+
+        Text('没有二维码？手动输入密钥')
+          .fontSize(14)
+          .fontColor($r('app.color.accent'))
+          .margin({ top: 16, bottom: 8 })
+          .onClick(() => {
+            if (this.busy) return;
+            this.errorText = '';
+            this.mode = 'manual';
+          })
+
+        Text('从其他验证器导入（Google / 2FAS / Aegis 等）')
+          .fontSize(14)
+          .fontColor($r('app.color.accent'))
+          .margin({ top: 8, bottom: 20 })
+          .onClick(() => {
+            if (this.busy) return;
+            this.errorText = '';
+            this.getUIContext().getRouter().pushUrl({ url: 'pages/Import' });
+          })
       }
-
-      Button(this.busy ? '正在打开相机…' : '扫描二维码')
-        .width('100%')
-        .height(52)
-        .borderRadius(14)
-        .backgroundColor($r('app.color.accent'))
-        .fontColor(Color.White)
-        .fontSize(16)
-        .enabled(!this.busy)
-        .onClick(() => {
-          this.scan();
-        })
-
-      Text('没有二维码？手动输入密钥')
-        .fontSize(14)
-        .fontColor($r('app.color.accent'))
-        .margin({ top: 16, bottom: 20 })
-        .onClick(() => {
-          this.errorText = '';
-          this.mode = 'manual';
-        })
+      .width('100%')
+      .padding({ left: 20, right: 20 })
     }
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: 20, right: 20 })
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
   }
 
   // 手动模式内容：站点、账号、Base32 密钥三个输入框。

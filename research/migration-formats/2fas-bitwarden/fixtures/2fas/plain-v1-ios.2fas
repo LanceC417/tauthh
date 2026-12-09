@@ -1,0 +1,65 @@
+{
+  "appOrigin": "ios",
+  "appVersionCode": 200208,
+  "appVersionName": "2.2.8",
+  "schemaVersion": 1,
+  "services": [
+    {
+      "name": "GitHub",
+      "secret": "JBSWY3DPEHPK3PXP",
+      "type": "GitHub",
+      "order": {
+        "position": 0
+      },
+      "otp": {
+        "account": "alice@example.com",
+        "issuer": "GitHub",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP"
+      },
+      "updatedAt": 1735689600000,
+      "badge": {
+        "color": "Red"
+      },
+      "icon": {
+        "selected": "Brand",
+        "brand": {
+          "id": "GitHub"
+        }
+      }
+    },
+    {
+      "name": "Email",
+      "secret": "MFRGGZDFMZTWQ2LK",
+      "type": "Email",
+      "order": {
+        "position": 1
+      },
+      "otp": {
+        "account": "carol@example.com",
+        "issuer": "Email",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP"
+      },
+      "updatedAt": 1735689600000,
+      "icon": {
+        "selected": "Label",
+        "label": {
+          "text": "EM",
+          "backgroundColor": "LightBlue"
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "6f1c2a9e-3b7d-4c8e-9a1f-2d5b6c7e8f90",
+      "name": "Legacy",
+      "isExpanded": true
+    }
+  ]
+}

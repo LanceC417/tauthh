@@ -48,6 +48,7 @@ import { groupAccountsForHome, HomeGroup } from '../lib/homeGrouping';
 import { loadPinnedIds, savePinnedIds } from '../lib/homePins';
 import { togglePinnedId, removePinnedIds } from '../lib/homePinsCodec';
 import { HomeSurfaceModifier, showHomeAlert, showHomeToast } from '../lib/homeSurface';
+import { moreMenuOptions } from '../lib/popupMaterial';
 /* #endregion */
 
 /* #region 常量与数据模型 */
@@ -76,11 +77,14 @@ const BOTTOM_ADD_BUTTON_SIZE: number = TITLE_CONTROL_SIZE;
 const BOTTOM_ADD_SYMBOL_SIZE: number = TITLE_CONTROL_ICON_SIZE;
 // 浮动栏距窗口底部安全区的间距；右侧水平边距使用 pageRight（16 + safeRight），与卡片右边对齐。
 const BOTTOM_ADD_BUTTON_MARGIN: number = 16;
-// 最后一项滚到浮动栏上方时保留的呼吸空间。
-const BOTTOM_ADD_CONTENT_GAP: number = 12;
+// 滚到末尾时，最后一张卡片与浮动按钮上缘之间的实际距离。
+const BOTTOM_ADD_CONTENT_GAP: number = 20;
+// 空库、加载提示不是滚动项，维持原有的居中布局。
+const CENTERED_STATE_BOTTOM_PADDING: number = 12;
 // 隐藏浮动栏时把系统浮层整体推出窗口底部的额外距离（实测无残影、不拦截触摸）。
 const BOTTOM_ADD_HIDE_OFFSET: number = 200;
 const LIST_ITEM_GAP: number = 12;
+const GRID_CARD_GAP: number = 14;
 const SWIPE_ACTION_SIZE: number = 44;
 // 滑动动作区与卡片之间留 12vp 空气，两个动作按钮之间也留 12vp。
 const SWIPE_ACTION_GAP: number = 12;
@@ -107,7 +111,6 @@ const VIEW_CAPSULE_WIDTH: number = VIEW_SEGMENT_WIDTH * 2 + VIEW_CAPSULE_INSET *
 const GRID_MORE_HIT_SIZE: number = 44;
 const MATERIAL_API_VERSION: number = 26;
 const GRID_CARD_HEIGHT: number = 124;
-const GRID_HEADER_HEIGHT: number = 34;
 const TAP_SUPPRESS_MS: number = 600;
 const ACCOUNT_LONG_PRESS_TAG: string = 'accountStationaryHold';
 const ACCOUNT_LONG_PRESS_DURATION: number = 560;
@@ -130,8 +133,9 @@ class SearchSurfaceModifier implements AttributeModifier<SearchAttribute> {
             // 先把背景清成透明，让材质层真正可见；否则 Search 默认底色会盖住材质。
             instance.backgroundColor(Color.Transparent);
             instance.systemMaterial(new uiMaterial.ImmersiveMaterial({
-              style: uiMaterial.ImmersiveStyle.THIN,
+              style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
               interactive: true,
+              lightEffect: {},
               applyShadow: false
             }));
             return;
@@ -453,6 +457,8 @@ struct GridCardView {
       .width('100%')
     }
     .width('100%')
+    // 卡片背景填满固定高度的 GridItem；否则剩余高度会和 rowsGap 叠加。
+    .height('100%')
     .alignItems(HorizontalAlign.Start)
     .padding(14)
     .backgroundColor(this.item.selected ? $r('app.color.selection_bg') : $r('app.color.card_bg'))
@@ -525,7 +531,7 @@ struct GridMoreButton {
     .justifyContent(FlexAlign.Center)
     .margin({ top: 6, right: 4 })
     .hitTestBehavior(HitTestMode.Block)
-    .bindMenu(this.menu())
+    .bindMenu(this.menu(), moreMenuOptions())
     .accessibilityText('更多操作：' + this.item.issuer)
   }
 }
@@ -553,6 +559,7 @@ struct Index {
   @State viewMode: string = 'list';
   @State selectorDragX: number = 0;
   @State loading: boolean = true;
+  @State openingAddAccount: boolean = false;
   @State errorText: string = '';
   // 不构建也不读出验证码视图，直到本轮权限校验完成，防止冷启动或快捷入口闪现。
   @State locked: boolean = true;
@@ -570,6 +577,7 @@ struct Index {
   private pinnedIds: string[] = [];
   private timerId: number = -1;
   private refreshing: boolean = false;
+  private activeReloads: number = 0;
   private accessInProgress: boolean = false;
   private lockRequiredOrUnknown: boolean = true;
   private lastUnlockAt: number = 0;
@@ -693,7 +701,7 @@ struct Index {
 
   // 背板使用官方标题栏滚动模糊；真正的 uiMaterial 只放在按钮/视图选择胶囊/Search 胶囊等控件上。
   private buttonSurface: HomeSurfaceModifier =
-    new HomeSurfaceModifier($r('app.color.surface_fallback_button'), true, true);
+    new HomeSurfaceModifier($r('app.color.surface_fallback_button'), true);
   private searchSurface: SearchSurfaceModifier =
     new SearchSurfaceModifier($r('app.color.search_bg'));
   /* #endregion */
@@ -729,6 +737,7 @@ struct Index {
   // 每次回到首页：重新读取账号/排序/截图设置，并处理应用锁超时重锁。
   onPageShow(): void {
     this.pageVisible = true;
+    this.openingAddAccount = false;
     // 从编辑页返回时，确保任何残留的滑开状态先收起，避免卡片停留在偏移位置。
     this.closeSwipeActions();
     this.applyScreenshotSetting();
@@ -892,6 +901,7 @@ struct Index {
   // 重新加载账号：Asset Store → records/secrets → 读取排序/置顶设置 → 生成首轮验证码。
   // 失败时保留页面并显示“读取账号失败”，不把用户数据清空。
   private async reload(): Promise<void> {
+    this.activeReloads++;
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
       const records: AccountRecord[] = [];
@@ -917,6 +927,8 @@ struct Index {
     } catch (err) {
       const error = err as BusinessError;
       this.errorText = '读取账号失败，请重试';
+    } finally {
+      this.activeReloads--;
     }
     this.loading = false;
     this.maybePromptBackup();
@@ -991,7 +1003,8 @@ struct Index {
   // 1 秒定时器入口：只有存在账号且当前没有刷新时才计算。
   private async tick(): Promise<void> {
     // 页面不可见时不做 OTP 刷新/分组重建，回到首页时由 onPageShow 的 reload 统一补算。
-    if (this.refreshing || this.records.length === 0 || !this.pageVisible) {
+    if (this.refreshing || this.activeReloads > 0 || this.openingAddAccount ||
+      this.records.length === 0 || !this.pageVisible) {
       return;
     }
     await this.refreshCodes(false);
@@ -1559,14 +1572,27 @@ struct Index {
     return !this.locked && !this.selectionMode && !this.showSearch;
   }
 
-  private contentBottomInset(): number {
-    const bottomSafe: number = this.safeBottom > 0 ? this.safeBottom : 0;
+  private bottomSafeInset(): number {
+    return Math.max(0, this.safeBottom);
+  }
+
+  private bottomAddMargin(): number {
+    return this.bottomSafeInset() + BOTTOM_ADD_BUTTON_MARGIN;
+  }
+
+  private scrollFooterHeight(siblingGap: number): number {
     if (!this.isBottomAddVisible()) {
-      // 没有底部控件时只留安全区和常规内容间距，避免选择/搜索态出现死空隙。
-      return bottomSafe + TOP_CONTENT_GAP;
+      // 选择态、搜索态原有安全区不变，不留浮动按钮的额外空间。
+      return this.bottomSafeInset() + TOP_CONTENT_GAP;
     }
-    // 最后一项滚到浮动栏上方，留出 12vp 呼吸空间；高度与浮动栏实际占位一致。
-    return bottomSafe + BOTTOM_ADD_BUTTON_SIZE + BOTTOM_ADD_BUTTON_MARGIN + BOTTOM_ADD_CONTENT_GAP;
+    // List 与 Grid 会在最后一张卡片和占位项之间自动加间距，扣掉它才是实际 20vp。
+    return this.bottomAddMargin() + BOTTOM_ADD_BUTTON_SIZE + BOTTOM_ADD_CONTENT_GAP - siblingGap;
+  }
+
+  private centeredStateBottomInset(): number {
+    return this.isBottomAddVisible()
+      ? this.bottomAddMargin() + BOTTOM_ADD_BUTTON_SIZE + CENTERED_STATE_BOTTOM_PADDING
+      : this.bottomSafeInset() + TOP_CONTENT_GAP;
   }
 
   // 顶部提示条会占用列表起始位置；列表本身仍然铺满全屏，滚动内容从材质栏下方开始。
@@ -1635,8 +1661,9 @@ struct Index {
               this.selectorDragX })
             .hitTestBehavior(HitTestMode.None)
           Row() {
-            this.viewSegment($r('sys.symbol.list_bullet'), '列表视图', 'list')
-            this.viewSegment($r('sys.symbol.square_grid_2x2'), '卡片视图', 'grid')
+            // 只显示图标；动作名称保留给屏幕朗读，不绘制视图标题。
+            this.viewSegment($r('sys.symbol.list_bullet'), '切换到列表', 'list')
+            this.viewSegment($r('sys.symbol.square_grid_2x2'), '切换到卡片', 'grid')
           }
           .width(VIEW_SEGMENT_WIDTH * 2)
           .height(VIEW_SEGMENT_HEIGHT)
@@ -1796,7 +1823,7 @@ struct Index {
   // 官方沉浸宿主：Tabs 底部浮动栏 + 自定义 action builder，只放一个紧凑的 + 图标。
   // 正常浏览态挂栏；选择态/搜索态把栏整体推出屏幕，不残留、不拦截触摸。
   private bottomBarStyle(): FloatingTabBarStyle {
-    const bottomSafe: number = this.safeBottom > 0 ? this.safeBottom : 0;
+    const bottomSafe: number = this.bottomSafeInset();
     if (!this.isBottomAddVisible()) {
       const hiddenWidth: FloatingTabBarWidth = {
         smallBarWidth: 0,
@@ -1814,7 +1841,7 @@ struct Index {
       mediumBarWidth: BOTTOM_ADD_BUTTON_SIZE,
       largeBarWidth: BOTTOM_ADD_BUTTON_SIZE
     };
-    const barBottomMargin: number = bottomSafe + BOTTOM_ADD_BUTTON_MARGIN;
+    const barBottomMargin: number = this.bottomAddMargin();
     // 沉浸材质只在 API 26+ 且设备支持时挂载；旧设备用系统默认浮层，不伪造模糊。
     if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
       // 内层字面量 apiAvailable 用于消除编译期 API 兼容性告警，同时保证只在 26+ 执行。
@@ -1853,53 +1880,54 @@ struct Index {
     return deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION && deviceInfo.apiAvailable('26.0.0');
   }
 
+  // 加号本身是原生按钮，按下即有系统反馈；不等待首页刷新，也不重复压入路由。
+  private async openAddAccount(): Promise<void> {
+    if (this.openingAddAccount || !this.pageVisible || !this.isBottomAddVisible()) {
+      return;
+    }
+    this.openingAddAccount = true;
+    const startedAt: number = Date.now();
+    try {
+      await this.getUIContext().getRouter().pushUrl({ url: 'pages/AddAccount' });
+      hilog.debug(0x0000, 'tauthh', 'add-account route completed in %{public}d ms', Date.now() - startedAt);
+      // 成功后等首页再次 onPageShow 解开按键，避免转场期间叠加第二个添加页。
+    } catch (err) {
+      this.openingAddAccount = false;
+      hilog.warn(0x0000, 'tauthh', 'add-account route failed: %{public}d', (err as BusinessError).code);
+      if (this.pageVisible && this.isBottomAddVisible()) {
+        this.showToast('无法打开添加账号，请重试');
+      }
+    }
+  }
+
+  @Builder
+  addAccountButtonContent() {
+    if (this.openingAddAccount) {
+      LoadingProgress()
+        .width(BOTTOM_ADD_SYMBOL_SIZE)
+        .height(BOTTOM_ADD_SYMBOL_SIZE)
+        .accessibilityLevel('no')
+    } else {
+      SymbolGlyph($r('sys.symbol.plus'))
+        .fontSize(BOTTOM_ADD_SYMBOL_SIZE)
+        .fontColor([$r('app.color.text_primary')])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        .accessibilityLevel('no')
+    }
+  }
+
   @Builder
   bottomAddTab() {
     if (this.isBottomAddVisible()) {
       Column() {
-        SymbolGlyph($r('sys.symbol.plus'))
-          .fontSize(BOTTOM_ADD_SYMBOL_SIZE)
-          .fontColor([$r('app.color.text_primary')])
-          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        this.addAccountButtonContent()
       }
       .width('100%')
       .height('100%')
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .onClick(() => {
-        this.pushPage('pages/AddAccount');
-      })
-      .accessibilityText('添加账号')
-      .accessibilityLevel('yes')
+      .accessibilityLevel('no-hide-descendants')
     }
-  }
-
-  // 分组标题：列表用 ListItemGroup 头，卡片视图用整行 GridItem。
-  @Builder
-  groupHeader(section: HomeSection) {
-    Row({ space: 6 }) {
-      if (section.pinned) {
-        SymbolGlyph($r('sys.symbol.pin_fill'))
-          .fontSize(12)
-          .fontColor([$r('app.color.accent')])
-          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-      }
-      Text(section.title)
-        .fontSize(14)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.text_primary'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(section.items.length.toString())
-        .fontSize(11)
-        .fontColor($r('app.color.text_tertiary'))
-      Blank()
-    }
-    .width('100%')
-    .height(32)
-    .padding({ left: 4, right: 4 })
-    .backgroundColor($r('app.color.page_bg'))
-    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -2032,7 +2060,7 @@ struct Index {
     return options;
   }
 
-  // 列表模式：原生 List + ListItemGroup，分组标题。
+  // 列表模式：沿用按应用分组后的顺序，不绘制分组标题行。
   @Builder
   listView() {
     List({ space: LIST_ITEM_GAP, scroller: this.listScroller }) {
@@ -2043,33 +2071,25 @@ struct Index {
       }
       .height(this.contentTopInset() + this.bannerHeight())
 
-      ForEach(this.sections, (section: HomeSection) => {
-        ListItemGroup({
-          header: (): void => {
-            this.groupHeader(section);
+      // items 已按应用分组并将置顶项排在前面。列表直接渲染展平结果，
+      // 只让 List.space 管理间距，避免分组边界再次叠加间距。
+      ForEach(this.items, (item: AccountItem) => {
+        if (this.selectionMode) {
+          ListItem() {
+            this.accountCard(item)
           }
-        }) {
-          ForEach(section.items, (item: AccountItem) => {
-            if (this.selectionMode) {
-              ListItem() {
-                this.accountCard(item)
-              }
-              .margin({ bottom: LIST_ITEM_GAP })
-            } else {
-              ListItem() {
-                this.accountCard(item)
-              }
-              .swipeAction(this.swipeOptions(item))
-              .margin({ bottom: LIST_ITEM_GAP })
-            }
-          }, (item: AccountItem) => item.id)
+        } else {
+          ListItem() {
+            this.accountCard(item)
+          }
+          .swipeAction(this.swipeOptions(item))
         }
-      }, (section: HomeSection) => section.signature)
+      }, (item: AccountItem) => item.id + (this.selectionMode ? '|select' : '|browse'))
 
       ListItem() {
         Row()
       }
-      .height(this.contentBottomInset())
+      .height(this.scrollFooterHeight(LIST_ITEM_GAP))
     }
     .width('100%')
     .height('100%')
@@ -2079,7 +2099,7 @@ struct Index {
     .transition(this.viewEntrance('list'))
   }
 
-  // 卡片模式：2 列 Grid；分组头用跨两列的 GridItem，保持与列表一致的分组信息。
+  // 卡片模式：2 列 Grid，维持分组排序，不额外占一行绘制标题。
   @Builder
   gridView() {
     Grid() {
@@ -2091,13 +2111,6 @@ struct Index {
       .height(this.contentTopInset() + this.bannerHeight())
 
       ForEach(this.sections, (section: HomeSection) => {
-        GridItem() {
-          this.groupHeader(section)
-        }
-        .columnStart(0)
-        .columnEnd(1)
-        .height(GRID_HEADER_HEIGHT)
-
         ForEach(section.items, (item: AccountItem) => {
           GridItem() {
             Stack({ alignContent: Alignment.TopEnd }) {
@@ -2129,11 +2142,11 @@ struct Index {
       }
       .columnStart(0)
       .columnEnd(1)
-      .height(this.contentBottomInset())
+      .height(this.scrollFooterHeight(GRID_CARD_GAP))
     }
     .columnsTemplate('1fr 1fr')
-    .columnsGap(14)
-    .rowsGap(16)
+    .columnsGap(GRID_CARD_GAP)
+    .rowsGap(GRID_CARD_GAP)
     .width('100%')
     .height('100%')
     .padding({ left: this.pageLeft(), right: this.pageRight() })
@@ -2175,7 +2188,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .padding({ top: this.contentTopInset(), bottom: this.contentBottomInset() })
+    .padding({ top: this.contentTopInset(), bottom: this.centeredStateBottomInset() })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
@@ -2192,7 +2205,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .padding({ top: this.contentTopInset(), bottom: this.contentBottomInset() })
+    .padding({ top: this.contentTopInset(), bottom: this.centeredStateBottomInset() })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
@@ -2206,7 +2219,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .padding({ top: this.contentTopInset(), bottom: this.contentBottomInset() })
+    .padding({ top: this.contentTopInset(), bottom: this.centeredStateBottomInset() })
     .justifyContent(FlexAlign.Center)
   }
 
@@ -2281,28 +2294,32 @@ struct Index {
     .height('100%')
   }
 
-  // API 26 以下没有 Tabs 浮动栏，用一个同样尺寸的单个 + 按钮覆盖在内容底部兜底。
-  // 这是降级形态：使用与顶部一致的主题兜底色，不冒充系统沉浸材质，也不呈现成“已通过”的沉浸效果。
+  // Tabs 会限制自定义页签的触控宽度；用同尺寸的按钮覆盖完整材质圆。
+  // 旧 API 则由按钮自身绘制图标和主题兜底色。
   @Builder
-  fallbackBottomAdd() {
+  bottomAddButton(useFloatingMaterial: boolean) {
     Button({ type: ButtonType.Circle }) {
-      SymbolGlyph($r('sys.symbol.plus'))
-        .fontSize(BOTTOM_ADD_SYMBOL_SIZE)
-        .fontColor([$r('app.color.text_primary')])
-        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+      if (useFloatingMaterial) {
+        Row()
+          .width('100%')
+          .height('100%')
+      } else {
+        this.addAccountButtonContent()
+      }
     }
     .width(BOTTOM_ADD_BUTTON_SIZE)
     .height(BOTTOM_ADD_BUTTON_SIZE)
     .padding(0)
-    .backgroundColor($r('app.color.surface_fallback_button'))
+    .backgroundColor(useFloatingMaterial ? Color.Transparent : $r('app.color.surface_fallback_button'))
     .margin({
-      bottom: (this.safeBottom > 0 ? this.safeBottom : 0) + BOTTOM_ADD_BUTTON_MARGIN,
+      bottom: this.bottomAddMargin(),
       right: this.pageRight()
     })
+    .enabled(!this.openingAddAccount)
     .onClick(() => {
-      this.pushPage('pages/AddAccount');
+      this.openAddAccount();
     })
-    .accessibilityText('添加账号')
+    .accessibilityText(this.openingAddAccount ? '正在打开添加账号' : '添加账号')
     .accessibilityLevel('yes')
   }
   /* #endregion */
@@ -2317,32 +2334,39 @@ struct Index {
           if (this.supportsFloatingTabBar()) {
             // 底部「+」由官方 Tabs 浮动栏承载：内容从浮动栏后面滚过，系统沉浸材质才能真正作用到列表。
             // 只有一个页签放首页内容，不产生第二个可见页签，也不额外接管手势（scrollable(false)）。
-            Tabs({ barPosition: BarPosition.End, barModifier: this.bottomAddBarModifier() }) {
-              TabContent() {
-                this.homeViewport()
+            Stack({ alignContent: Alignment.BottomEnd }) {
+              Tabs({ barPosition: BarPosition.End, barModifier: this.bottomAddBarModifier() }) {
+                TabContent() {
+                  this.homeViewport()
+                }
+                .tabBar(this.bottomAddTab)
               }
-              .tabBar(this.bottomAddTab)
+              .width('100%')
+              .height('100%')
+              .barMode(BarMode.Fixed)
+              .barOverlap(this.isBottomAddVisible())
+              .barHeight(this.isBottomAddVisible() ? BOTTOM_ADD_BUTTON_SIZE : 0)
+              .barFloatingStyle(this.bottomBarStyle())
+              .onAreaChange((_oldValue: Area, newValue: Area) => {
+                const width: number = Number(newValue.width);
+                if (width > 0 && Math.abs(width - this.barHostWidthVp) > 0.5) {
+                  this.barHostWidthVp = width;
+                }
+              })
+              .scrollable(false)
+              if (this.isBottomAddVisible()) {
+                this.bottomAddButton(true)
+              }
             }
             .width('100%')
             .height('100%')
-            .barMode(BarMode.Fixed)
-            .barOverlap(this.isBottomAddVisible())
-            .barHeight(this.isBottomAddVisible() ? BOTTOM_ADD_BUTTON_SIZE : 0)
-            .barFloatingStyle(this.bottomBarStyle())
-            .onAreaChange((_oldValue: Area, newValue: Area) => {
-              const width: number = Number(newValue.width);
-              if (width > 0 && Math.abs(width - this.barHostWidthVp) > 0.5) {
-                this.barHostWidthVp = width;
-              }
-            })
-            .scrollable(false)
           } else {
             // API 26 以下没有 Tabs 浮动栏：内容照常滚动，底部用一个同尺寸的单个 + 按钮兜底。
             // 这是降级形态（与顶部相同的主题兜底色），不是官方沉浸宿主，不冒充材质效果。
             Stack({ alignContent: Alignment.BottomEnd }) {
               this.homeViewport()
               if (this.isBottomAddVisible()) {
-                this.fallbackBottomAdd()
+                this.bottomAddButton(false)
               }
             }
             .width('100%')

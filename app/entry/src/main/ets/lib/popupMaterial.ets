@@ -11,7 +11,8 @@
  * - 模块级 promptAction.showToast / showDialog 自 API 18 起废弃，AlertDialog.show 自 API 18 起废弃
  *   （AlertDialog 类自 API 26 起废弃），统一改走 UIContext，避免 UI 上下文歧义；
  * - 老系统 / 不支持材质的设备只去掉材质，其余参数（文案、按钮顺序、回调）原样交给系统；
- * - 短提示采用 THIN，让背景和边缘折射更可见；需阅读正文并操作的对话框仍采用 ULTRA_THICK。
+ * - 短提示、对话框和菜单统一请求 ULTRA_THIN，保留原生模态遮罩。
+ * - ArkUI 的算力材质档位由设备和系统设定；ImmersiveStyle 表示样式，不是可设置的档位。
  */
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -53,13 +54,13 @@ export function titleBarMaterial(): SystemUiMaterial | undefined {
   return undefined;
 }
 
-// 确认框 / 对话框的沉浸光感材质：官方建议弹窗类用最厚材质。
+// 确认框 / 对话框同样请求超薄材质，保留独立的模态遮罩。
 export function dialogMaterial(): SystemUiMaterial | undefined {
   if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (isImmersiveMaterialAvailable()) {
         return new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.ULTRA_THICK,
+          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           applyShadow: true
         });
       }
@@ -68,13 +69,31 @@ export function dialogMaterial(): SystemUiMaterial | undefined {
   return undefined;
 }
 
-// Toast 使用 THIN 的原生折射层，不叠色、不额外模拟触摸反馈。
+// 卡片菜单使用原生超薄材质；不改动菜单的行为与验证码内容。
+export function moreMenuOptions(): MenuOptions {
+  if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
+    if (deviceInfo.apiAvailable('26.0.0') && isImmersiveMaterialAvailable()) {
+      try {
+        return {
+          systemMaterial: new uiMaterial.ImmersiveMaterial({
+            style: uiMaterial.ImmersiveStyle.ULTRA_THIN
+          })
+        };
+      } catch (err) {
+        // 材质不可用时保留原生菜单。
+      }
+    }
+  }
+  return {};
+}
+
+// Toast 使用 ULTRA_THIN 的原生折射层，不叠色、不额外模拟触摸反馈。
 function toastMaterial(): SystemUiMaterial | undefined {
   if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (isImmersiveMaterialAvailable()) {
         return new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.THIN,
+          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
           applyShadow: true
         });
       }
@@ -137,7 +156,7 @@ export function showMaterialToast(feedback: PromptAction, message: string): void
         if (material !== undefined) {
           options.systemMaterial = material;
           feedback.showToast(options);
-          logToastMaterialPath('immersive-thin-requested');
+          logToastMaterialPath('immersive-ultra-thin-requested');
           return;
         }
       }

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.18)
+project(tauthh_ente LANGUAGES C CXX)
+include(vendor/sodium.cmake)
+add_library(tauthh_ente SHARED ente_crypto_core.c ente_napi.cpp)
+target_compile_features(tauthh_ente PRIVATE cxx_std_17)
+set_target_properties(tauthh_ente PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+target_link_options(tauthh_ente PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+target_link_libraries(tauthh_ente PRIVATE tauthh_sodium libace_napi.z.so libohhidebug.so)

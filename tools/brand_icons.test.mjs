@@ -34,7 +34,7 @@ function check(ok, message) {
 // \u76f4\u63a5\u52a0\u8f7d\u751f\u6210\u7684 brandIcons.ets\uff08$r \u8d44\u6e90\u8c03\u7528\u66ff\u6362\u4e3a\u5b57\u7b26\u4e32\uff09\uff0c\u9a8c\u8bc1\u771f\u5b9e\u5339\u914d\u903b\u8f91\u800c\u975e\u955c\u50cf\u5b9e\u73b0
 const etsPath = path.join(PROJECT, 'app/entry/src/main/ets/lib/brandIcons.ets');
 const source = fs.readFileSync(etsPath, 'utf8').replace(/\$r\('([^']+)'\)/g, "'$1'");
-const tmpDir = fs.mkdtempSync('/tmp/authyh-brand-');
+const tmpDir = fs.mkdtempSync('/tmp/tauthh-brand-');
 const tmpFile = path.join(tmpDir, 'brandIcons.ts');
 fs.writeFileSync(tmpFile, source);
 const brandModule = await import('file://' + tmpFile);

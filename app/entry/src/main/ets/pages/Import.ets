@@ -1,0 +1,1419 @@
+// 从其他验证器导入页
+//
+// 一个入口收口所有可离线导入的来源：
+// - Google Authenticator：多次扫描迁移二维码，按批次收集、允许乱序/重复，先预览再保存；
+// - 2FAS / Aegis：用户主动导出的备份文件（明文直接预览，密码加密的用本机系统 crypto 解密）；
+// - Bitwarden Authenticator：JSON / CSV 导出（只读 login.totp 字段）；
+// - Ente / 通用 otpauth：支持所选 Ente 加密备份的本地解密、明文 .txt 和 otpauth 链接。
+//
+// 安全与交互约定：
+// - 全程离线，不读取、不上传任何真实凭据；密码只在本轮弹窗内使用，不落盘、不打日志；
+// - 预览阶段不写库；“导入”按钮才逐条 addAccount；取消 / 返回不产生任何写入；
+// - 完全重复默认跳过，同名但密钥或参数不同不覆盖；无法识别的条目逐条说明原因，不静默变成默认 TOTP；
+// - 导入前会用最新的已存账号重新计算去重/冲突状态，重复点击不会重复新增。
+
+/* #region 导入 */
+import { LengthMetrics, TextModifier } from '@kit.ArkUI';
+import { abilityAccessCtrl, common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import {
+  GoogleBatchState,
+  IMPORT_FILE_2FAS,
+  IMPORT_FILE_AEGIS,
+  IMPORT_FILE_BITWARDEN_CSV,
+  IMPORT_FILE_BITWARDEN_JSON,
+  IMPORT_FILE_ENTE_ENCRYPTED,
+  IMPORT_FILE_OTPAUTH_TEXT,
+  IMPORT_STATUS_CONFLICT,
+  IMPORT_STATUS_DUPLICATE,
+  IMPORT_STATUS_IMPORTABLE,
+  IMPORT_STATUS_UNSUPPORTED,
+  ImportCandidate,
+  ImportPlan,
+  ImportPlanItem,
+  ImportSkip,
+  ImportSourceResult,
+  ParsedOtpAuth,
+  StoredAccount,
+  appendGoogleBatchPage,
+  buildImportPlan,
+  buildImportedAccount,
+  createGoogleBatchState,
+  decryptAegisVault,
+  decryptEnteBackup,
+  decryptTwoFasBackup,
+  detectImportFileFormat,
+  generateAccountId,
+  importedName,
+  inspectAegisVault,
+  inspectEnteBackup,
+  inspectTwoFasBackup,
+  makeGoogleMigrationPage,
+  parseAegisPlainVault,
+  parseBitwardenCsv,
+  parseBitwardenJson,
+  parseEntePlaintextExport,
+  parseTwoFasPlain
+} from '../lib/totp';
+import { addAccount, loadAllAccounts } from '../lib/storage';
+import { pickImportFile } from '../lib/importFile';
+import { pickPhotoQr } from '../lib/photoQr';
+import {
+  createDeviceAegisCrypto,
+  createDeviceEnteCrypto,
+  createDeviceTwoFasCrypto,
+  isAegisDecryptSupported,
+  isEnteDecryptSupported,
+  isTwoFasDecryptSupported
+} from '../lib/migrationCrypto';
+import { dialogMaterial, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { isScreenshotBlocked } from '../lib/settings';
+import { setWindowPrivacy } from '../lib/privacy';
+/* #endregion */
+
+// 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
+const DESTINATION_NAME: string = 'ImportContent';
+const NATIVE_SCAN_CANCELED: number = 1000500002;
+
+// 扫码进入时 AddAccount 传来的参数（Google 迁移二维码文本）。
+interface ImportRouteParams {
+  googleMigrationUri?: string;
+  from?: string;
+}
+
+// 密码弹窗回传给导入页的校验结果（与设置页备份弹窗同构）。
+interface ImportPasswordResult {
+  message: string;
+  clearInput: boolean;
+}
+
+// 密码弹窗：官方 @CustomDialog，密码只存在本页内存里，取消/返回/离开立即清空。
+@CustomDialog
+struct ImportPasswordDialog {
+  controller: CustomDialogController
+  submit: (password: string) => Promise<ImportPasswordResult> = (): Promise<ImportPasswordResult> => {
+    const pass: ImportPasswordResult = { message: '', clearInput: true };
+    return Promise.resolve(pass);
+  }
+  onCancel: () => void = () => {
+  }
+  @Link input: string
+  @State error: string = ''
+  @State submitting: boolean = false
+  private attempt: number = 0
+
+  aboutToAppear(): void {
+    this.input = '';
+    this.error = '';
+    this.submitting = false;
+  }
+
+  aboutToDisappear(): void {
+    this.attempt++;
+  }
+
+  private handleCancel(): void {
+    this.attempt++;
+    this.input = '';
+    this.error = '';
+    this.onCancel();
+    this.controller.close();
+  }
+
+  private async handleConfirm(): Promise<void> {
+    if (this.submitting) {
+      return;
+    }
+    this.submitting = true;
+    this.error = '';
+    const attempt = ++this.attempt;
+    try {
+      const result: ImportPasswordResult = await this.submit(this.input);
+      if (attempt !== this.attempt) return;
+      if (result.clearInput) {
+        this.input = '';
+      }
+      if (result.message.length > 0) {
+        this.error = result.message;
+        return;
+      }
+      this.controller.close();
+    } catch (err) {
+      if (attempt !== this.attempt) return;
+      this.input = '';
+      this.error = '无法解密这份备份，请重试';
+    } finally {
+      if (attempt === this.attempt) this.submitting = false;
+    }
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text('输入备份密码')
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+      Text('这个备份用密码加密。密码只在本机解密，不会保存或上传。')
+        .fontSize(12)
+        .fontColor($r('app.color.text_tertiary'))
+        .textAlign(TextAlign.Center)
+      TextInput({ placeholder: '备份密码', text: this.input })
+        .type(InputType.Password)
+        .enabled(!this.submitting)
+        .height(44)
+        .fontSize(15)
+        .backgroundColor($r('app.color.input_bg'))
+        .fontColor($r('app.color.text_primary'))
+        .onChange((value: string) => {
+          this.input = value;
+          // 程序清空错密码后也可能触发 onChange；必须保留反馈，直到用户重新输入。
+          if (value.length > 0) {
+            this.error = '';
+          }
+        })
+      if (this.submitting) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(20)
+            .height(20)
+            .color($r('app.color.accent'))
+          Text('正在本机解密，可能需要几秒…')
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      }
+      if (this.error.length > 0) {
+        Text(this.error)
+          .fontSize(12)
+          .fontColor($r('app.color.danger'))
+          .width('100%')
+      }
+      Row() {
+        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.handleCancel();
+          })
+        Divider()
+          .vertical(true)
+          .strokeWidth(0.5)
+          .height(20)
+          .color($r('app.color.text_tertiary'))
+          .opacity(0.35)
+          .hitTestBehavior(HitTestMode.None)
+        Button(this.submitting ? '正在解密…' : '确定', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.submitting)
+          .onClick(() => {
+            this.handleConfirm();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(20)
+  }
+}
+
+@Entry
+@Component
+struct Import {
+  /* #region 状态与生命周期 */
+  @StorageLink('safeTop') safeTop: number = 0;
+  @StorageLink('safeBottom') safeBottom: number = 0;
+  // sources：来源选择；text：粘贴文本；google：多二维码收集；preview：导入预览；result：导入结果
+  @State panel: string = 'sources';
+  @State busy: boolean = false;
+  @State errorText: string = '';
+  @State statusText: string = '';
+  @State sourceText: string = '';
+  @State plan: ImportPlan | null = null;
+  @State previewSource: string = '';
+  @State previewNote: string = '';
+  @State skippedItems: ImportSkip[] = [];
+  private googleState: GoogleBatchState | null = null;
+  @State googlePageCount: number = 0;
+  @State googleCollectedCount: number = 0;
+  @State googleBatchComplete: boolean = false;
+  @State googleProgress: string = '';
+  @State googleChoosingPhoto: boolean = false;
+  @State importResultText: string = '';
+  @State importFailures: string[] = [];
+  // 本页的临时密码：只用于本轮弹窗解密，取消/返回/离开时清空。
+  @State passwordInput: string = '';
+  private pendingEncryptedText: string = '';
+  private pendingEncryptedKind: string = '';
+  private pageVisible: boolean = false;
+  private closing: boolean = false;
+  private pathStack: NavPathStack = new NavPathStack();
+  private destinationPushed: boolean = false;
+  private titleBarOptions: NavigationTitleOptions = {
+    backgroundColor: $r('app.color.page_bg')
+  };
+  private titleTextModifier: TextModifier = new TextModifier();
+  // 密码弹窗控制器：2FAS 与 Aegis 共用一个弹窗，解密逻辑按 pendingEncryptedKind 分流。
+  private passwordDialog: CustomDialogController = new CustomDialogController({
+    builder: ImportPasswordDialog({
+      input: this.passwordInput,
+      submit: (password: string): Promise<ImportPasswordResult> => {
+        return this.submitImportPassword(password);
+      },
+      onCancel: () => {
+        this.wipePasswordSession();
+      }
+    }),
+    alignment: DialogAlignment.Center,
+    width: '86%',
+    maskColor: '#66000000',
+    autoCancel: true,
+    cancel: () => {
+      this.wipePasswordSession();
+    },
+    systemMaterial: this.passwordDialogMaterial()
+  });
+
+  aboutToAppear(): void {
+    this.titleTextModifier.fontSize(18);
+    this.titleTextModifier.fontWeight(FontWeight.Bold);
+    this.titleTextModifier.fontColor($r('app.color.text_primary'));
+    this.titleBarOptions.mainTitleModifier = this.titleTextModifier;
+    this.titleBarOptions.paddingStart = LengthMetrics.vp(12);
+    this.titleBarOptions.systemMaterial = titleBarMaterial();
+    this.acceptGoogleMigrationUri();
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+    this.applyPrivacySetting();
+    this.ensureDestination();
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
+  }
+
+  aboutToDisappear(): void {
+    this.closing = true;
+    this.wipePasswordSession();
+  }
+
+  onBackPress(): boolean {
+    this.closePage();
+    return true;
+  }
+
+  // 从 AddAccount 扫到 Google 迁移二维码时直接接管：创建批次并停在扫码进度页。
+  private acceptGoogleMigrationUri(): void {
+    let uri: string = '';
+    try {
+      const params: ImportRouteParams = this.getUIContext().getRouter().getParams() as ImportRouteParams;
+      if (params !== null && params !== undefined && typeof params.googleMigrationUri === 'string') {
+        uri = params.googleMigrationUri.trim();
+      }
+    } catch (err) {
+      uri = '';
+    }
+    if (uri.length === 0) {
+      return;
+    }
+    try {
+      const page = makeGoogleMigrationPage(uri);
+      this.googleState = createGoogleBatchState(page);
+      this.panel = 'google';
+      this.refreshGoogleProgress();
+    } catch (err) {
+      this.panel = 'google';
+      this.errorText = '这个二维码无法解析：' + (err as Error).message;
+    }
+  }
+
+  private ensureDestination(): void {
+    if (this.destinationPushed || this.pathStack.size() > 0) {
+      return;
+    }
+    try {
+      this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
+      this.destinationPushed = true;
+    } catch (err) {
+      hilog.error(0x0000, 'tauthh', 'push import destination failed: %{public}s', (err as Error).message);
+    }
+  }
+
+  private closePage(): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    this.wipePasswordSession();
+    this.getUIContext().getRouter().back();
+  }
+
+  // 导入内容里可能出现密钥，跟随「禁止截屏」设置。
+  private async applyPrivacySetting(): Promise<void> {
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    let blocked: boolean = true;
+    try {
+      blocked = await isScreenshotBlocked(context);
+    } catch (err) {
+      blocked = true;
+    }
+    if (!this.pageVisible) {
+      return;
+    }
+    await setWindowPrivacy(context, blocked);
+  }
+
+  private passwordDialogMaterial(): SystemUiMaterial | undefined {
+    return dialogMaterial();
+  }
+
+  /* #endregion */
+
+  /* #region 来源解析 */
+  // 清空本轮临时数据：密码、待解密文本、预览与结果都回到初始态。
+  private wipePasswordSession(): void {
+    this.passwordInput = '';
+    this.pendingEncryptedText = '';
+    this.pendingEncryptedKind = '';
+  }
+
+  private resetToSources(): void {
+    this.wipePasswordSession();
+    this.panel = 'sources';
+    this.plan = null;
+    this.previewSource = '';
+    this.previewNote = '';
+    this.skippedItems = [];
+    this.googleState = null;
+    this.refreshGoogleProgress();
+    this.importResultText = '';
+    this.importFailures = [];
+    this.errorText = '';
+    this.statusText = '';
+    this.sourceText = '';
+  }
+
+  // 按文件内容自动识别格式并解析；所有来源都走这一条离线解析路径。
+  private async ingestText(text: string, name: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const trimmed: string = text.trim();
+    if (trimmed.length === 0) {
+      this.errorText = '内容为空，请重新选择文件或粘贴文本';
+      return;
+    }
+    this.busy = true;
+    this.errorText = '';
+    this.statusText = '';
+    try {
+      const format: string = detectImportFileFormat(trimmed);
+      if (format === IMPORT_FILE_ENTE_ENCRYPTED) {
+        const info = inspectEnteBackup(trimmed);
+        if (!info.supported) {
+          this.errorText = info.reason;
+          return;
+        }
+        if (!isEnteDecryptSupported()) {
+          this.errorText = '当前设备不能离线解密这份 Ente 备份。可在 Ente 本机导出文本（.txt）后再导入。';
+          return;
+        }
+        this.pendingEncryptedText = trimmed;
+        this.pendingEncryptedKind = 'ente';
+        this.passwordInput = '';
+        this.statusText = '请输入导出这份 Ente 备份时设置的密码，不是 Ente 登录密码。';
+        this.passwordDialog.open();
+        return;
+      }
+      if (format === IMPORT_FILE_2FAS) {
+        const info = inspectTwoFasBackup(trimmed);
+        if (info.encrypted) {
+          this.pendingEncryptedText = trimmed;
+          this.pendingEncryptedKind = '2fas';
+          this.passwordInput = '';
+          this.statusText = '这个 2FAS 备份用密码加密，请输入备份密码。';
+          this.passwordDialog.open();
+          return;
+        }
+        const result: ImportSourceResult = parseTwoFasPlain(trimmed, '2FAS 备份');
+        await this.applySourceResult(result, this.describeSource('2FAS 备份', name));
+        return;
+      }
+      if (format === IMPORT_FILE_AEGIS) {
+        const info = inspectAegisVault(trimmed);
+        if (info.encrypted) {
+          this.pendingEncryptedText = trimmed;
+          this.pendingEncryptedKind = 'aegis';
+          this.passwordInput = '';
+          this.statusText = '这个 Aegis 备份用密码加密，请输入备份密码。';
+          this.passwordDialog.open();
+          return;
+        }
+        const result: ImportSourceResult = parseAegisPlainVault(trimmed);
+        await this.applySourceResult(result, this.describeSource('Aegis 备份', name));
+        return;
+      }
+      if (format === IMPORT_FILE_BITWARDEN_JSON) {
+        const result: ImportSourceResult = parseBitwardenJson(trimmed, 'Bitwarden 导出');
+        await this.applySourceResult(result, this.describeSource('Bitwarden Authenticator 导出', name));
+        return;
+      }
+      if (format === IMPORT_FILE_BITWARDEN_CSV) {
+        const result: ImportSourceResult = parseBitwardenCsv(trimmed, 'Bitwarden 导出');
+        await this.applySourceResult(result, this.describeSource('Bitwarden Authenticator 导出', name));
+        return;
+      }
+      if (format === IMPORT_FILE_OTPAUTH_TEXT) {
+        const result: ImportSourceResult = parseEntePlaintextExport(trimmed, '文本');
+        await this.applySourceResult(result, this.describeSource('otpauth 文本 / Ente 明文导出', name));
+        return;
+      }
+      this.errorText = '无法识别这个文件。支持 2FAS（.2fas）、Aegis（.json）、Bitwarden（.json / .csv）、Ente 备份（.json / .txt）以及逐行 otpauth 文本。';
+    } catch (err) {
+      this.errorText = (err as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private describeSource(formatLabel: string, name: string): string {
+    if (name.length > 0) {
+      return formatLabel + '（' + name + '）';
+    }
+    return formatLabel;
+  }
+
+  // 解析结果 + 当前已存账号 → 预览计划；这一步不写库。
+  private async applySourceResult(result: ImportSourceResult, sourceLabel: string): Promise<void> {
+    let existing: StoredAccount[];
+    try {
+      existing = await loadAllAccounts();
+    } catch (err) {
+      throw new Error('无法读取现有账号，暂不能检查重复或冲突。请重试，尚未写入任何账号。');
+    }
+    this.plan = buildImportPlan(result.candidates, existing);
+    this.skippedItems = result.skipped;
+    this.previewSource = sourceLabel;
+    this.previewNote = '';
+    this.panel = 'preview';
+    this.errorText = '';
+    this.statusText = '';
+  }
+
+  // 密码弹窗提交：只在本地解密，错误只回显给弹窗，不写任何账号。
+  private async submitImportPassword(password: string): Promise<ImportPasswordResult> {
+    if (password.length === 0) {
+      const empty: ImportPasswordResult = { message: '请输入备份密码', clearInput: false };
+      return empty;
+    }
+    if (this.pendingEncryptedKind === '2fas') {
+      if (!isTwoFasDecryptSupported()) {
+        const unsupported: ImportPasswordResult = {
+          message: '当前设备暂不支持解密 2FAS 加密备份，请在 2FAS 中关闭备份密码后重新导出。',
+          clearInput: true
+        };
+        return unsupported;
+      }
+      try {
+        const result: ImportSourceResult =
+          await decryptTwoFasBackup(this.pendingEncryptedText, password, createDeviceTwoFasCrypto(), '2FAS 加密备份');
+        await this.applySourceResult(result, '2FAS 加密备份');
+        this.wipePasswordSession();
+        const ok: ImportPasswordResult = { message: '', clearInput: true };
+        return ok;
+      } catch (err) {
+        const failed: ImportPasswordResult = { message: (err as Error).message, clearInput: true };
+        return failed;
+      }
+    }
+    if (this.pendingEncryptedKind === 'aegis') {
+      if (!isAegisDecryptSupported()) {
+        const unsupported: ImportPasswordResult = {
+          message: '当前设备暂不支持解密 Aegis 加密备份。',
+          clearInput: true
+        };
+        return unsupported;
+      }
+      try {
+        const result: ImportSourceResult =
+          await decryptAegisVault(this.pendingEncryptedText, password, createDeviceAegisCrypto());
+        await this.applySourceResult(result, 'Aegis 加密备份');
+        this.wipePasswordSession();
+        const ok: ImportPasswordResult = { message: '', clearInput: true };
+        return ok;
+      } catch (err) {
+        const failed: ImportPasswordResult = { message: (err as Error).message, clearInput: true };
+        return failed;
+      }
+    }
+    if (this.pendingEncryptedKind === 'ente') {
+      if (!isEnteDecryptSupported()) {
+        return { message: '当前设备不能离线解密 Ente 备份，可改用 .txt 导出。', clearInput: true };
+      }
+      const encryptedText: string = this.pendingEncryptedText;
+      try {
+        const result = await decryptEnteBackup(encryptedText, password, createDeviceEnteCrypto());
+        if (this.closing || this.pendingEncryptedKind !== 'ente' || this.pendingEncryptedText !== encryptedText) {
+          return { message: '', clearInput: true };
+        }
+        await this.applySourceResult(result, 'Ente 加密备份');
+        this.wipePasswordSession();
+        return { message: '', clearInput: true };
+      } catch (err) {
+        return { message: (err as Error).message, clearInput: true };
+      }
+    }
+    const stale: ImportPasswordResult = { message: '没有待解密的备份，请重新选择文件', clearInput: true };
+    return stale;
+  }
+
+  /* #endregion */
+
+  /* #region 文件与扫码入口 */
+  private async chooseFile(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.errorText = '';
+    try {
+      const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const picked = await pickImportFile(context);
+      if (picked === null) {
+        return;
+      }
+      // Picker finished. Hand off the busy flag to ingestText, which owns the parsing phase.
+      this.busy = false;
+      await this.ingestText(picked.text, picked.name);
+    } catch (err) {
+      this.errorText = (err as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async parsePastedText(): Promise<void> {
+    await this.ingestText(this.sourceText, '');
+  }
+
+  // Google 迁移二维码：每次扫一张，追加进批次；允许乱序与重复页，缺页在进度文案里提示。
+  private async scanGooglePage(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.errorText = '';
+    try {
+      if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+        const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        const atManager = abilityAccessCtrl.createAtManager();
+        const permResult = await atManager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
+        if (permResult.authResults.length === 0 || permResult.authResults[0] !== 0) {
+          this.errorText = '未授予相机权限，无法扫码';
+          return;
+        }
+        if (this.closing) {
+          return;
+        }
+        const options: scanBarcode.ScanOptions = {
+          scanTypes: [scanCore.ScanType.ALL]
+        };
+        const scanResult: scanBarcode.ScanResult = await scanBarcode.startScanForResult(context, options);
+        if (this.closing) {
+          return;
+        }
+        this.acceptGooglePage(scanResult.originalValue);
+      } else {
+        this.errorText = '此设备不支持系统扫码';
+      }
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      if (error.code !== NATIVE_SCAN_CANCELED && !this.closing) {
+        const message: string = (err as Error).message;
+        this.errorText = message.length > 0 && message.indexOf('批次') >= 0 ? message : '扫码失败，请重试';
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // 相机与相册共用同一批次、重复项和缺页校验；二维码不会因入口不同而写库。
+  private acceptGooglePage(value: string): void {
+    const uri: string = value.trim();
+    if (!uri.startsWith('otpauth-migration://')) {
+      this.errorText = '这不是 Google Authenticator 的迁移二维码，请选择「导出账号」流程里显示的二维码。';
+      return;
+    }
+    const page = makeGoogleMigrationPage(uri);
+    if (this.googleState === null) {
+      this.googleState = createGoogleBatchState(page);
+    } else {
+      this.googleState = appendGoogleBatchPage(this.googleState, page);
+    }
+    this.refreshGoogleProgress();
+  }
+
+  private async scanGoogleFromAlbum(): Promise<void> {
+    if (this.busy || this.closing) {
+      return;
+    }
+    this.busy = true;
+    this.googleChoosingPhoto = true;
+    this.errorText = '';
+    try {
+      const value: string | null = await pickPhotoQr(true);
+      if (value !== null && !this.closing && this.panel === 'google') {
+        this.acceptGooglePage(value);
+      }
+    } catch (err) {
+      if (!this.closing) {
+        this.errorText = (err as Error).message;
+      }
+    } finally {
+      this.googleChoosingPhoto = false;
+      this.busy = false;
+    }
+  }
+
+  private refreshGoogleProgress(): void {
+    const state: GoogleBatchState | null = this.googleState;
+    this.googlePageCount = state === null ? 0 : state.rawPageIndexes.length;
+    this.googleCollectedCount = state === null ? 0 : state.accounts.length;
+    this.googleBatchComplete = state !== null && state.complete;
+    if (state === null) {
+      this.googleProgress = '';
+      return;
+    }
+    let text: string = '已扫描 ' + String(state.rawPageIndexes.length) + ' / ' + String(state.batchSize) + ' 张二维码';
+    if (state.complete) {
+      text = text + '，这一批已经扫齐';
+    } else if (state.missingPages.length > 0) {
+      text = text + '，还缺第 ' + this.formatPageNumbers(state.missingPages) + ' 张';
+    } else if (state.baseMode === 'unknown') {
+      text = text + '，请补扫第 1 张或第 ' + String(state.batchSize) + ' 张以确认编号方式';
+    } else {
+      text = text + '，请继续扫描剩下的二维码';
+    }
+    if (state.duplicatePageIndexes.length > 0) {
+      text = text + '（有 ' + String(state.duplicatePageIndexes.length) + ' 张重复页已忽略）';
+    }
+    text = text + '，共 ' + String(state.accounts.length) + ' 个账号';
+    if (state.duplicateAccounts > 0) {
+      text = text + '（批次内完全重复 ' + String(state.duplicateAccounts) + ' 个已合并）';
+    }
+    this.googleProgress = text;
+  }
+
+  // 页序号按 0-based / 1-based 各自展示成用户看到的页码。
+  private formatPageNumbers(pages: number[]): string {
+    const state: GoogleBatchState | null = this.googleState;
+    if (state === null) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < pages.length; i++) {
+      const raw: number = pages[i];
+      const display: number = state.baseMode === 'zero' ? raw + 1 : raw;
+      parts.push(String(display));
+    }
+    return parts.join('、');
+  }
+
+  private async previewGoogleBatch(): Promise<void> {
+    if (this.busy || this.closing) return;
+    const state: GoogleBatchState | null = this.googleState;
+    if (state === null || state.accounts.length === 0) {
+      this.errorText = '还没有扫到任何账号，请先扫描迁移二维码';
+      return;
+    }
+    this.busy = true;
+    this.errorText = '';
+    try {
+      const candidates: ImportCandidate[] = [];
+      for (let i = 0; i < state.accounts.length; i++) {
+        const candidate: ImportCandidate = {
+          source: 'Google Authenticator 迁移二维码',
+          parsed: state.accounts[i]
+        };
+        candidates.push(candidate);
+      }
+      const result: ImportSourceResult = { candidates: candidates, skipped: [] };
+      await this.applySourceResult(result, 'Google Authenticator 迁移二维码');
+      if (!state.complete) {
+        let note: string = '注意：这一批二维码还没有扫齐';
+        if (state.missingPages.length > 0) {
+          note = note + '（缺第 ' + this.formatPageNumbers(state.missingPages) + ' 张）';
+        }
+        this.previewNote = note + '，下面只包含已经扫描到的账号。';
+      }
+    } catch (err) {
+      this.errorText = (err as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /* #endregion */
+
+  /* #region 执行导入 */
+  // 预览确认后才写库：按最新已存账号重新计算状态，重复导入不会重复新增。
+  private async runImport(): Promise<void> {
+    const current: ImportPlan | null = this.plan;
+    if (this.busy || current === null) {
+      return;
+    }
+    this.busy = true;
+    this.errorText = '';
+    try {
+      let existing: StoredAccount[];
+      try {
+        existing = await loadAllAccounts();
+      } catch (err) {
+        throw new Error('无法读取现有账号，不能检查重复或冲突。请重试，尚未写入任何账号。');
+      }
+      const candidates: ImportCandidate[] = [];
+      for (let i = 0; i < current.items.length; i++) {
+        const candidate: ImportCandidate = {
+          source: current.items[i].source,
+          parsed: current.items[i].parsed
+        };
+        candidates.push(candidate);
+      }
+      const fresh: ImportPlan = buildImportPlan(candidates, existing);
+      let okCount: number = 0;
+      const failures: string[] = [];
+      const now: number = Date.now();
+      for (let i = 0; i < fresh.items.length; i++) {
+        const item: ImportPlanItem = fresh.items[i];
+        if (item.status !== IMPORT_STATUS_IMPORTABLE) {
+          continue;
+        }
+        try {
+          const stored: StoredAccount =
+            buildImportedAccount(item.parsed, generateAccountId(now + i, Math.random()), now + i, now + i);
+          await addAccount(stored);
+          okCount++;
+        } catch (err) {
+          failures.push(importedName(item.parsed) + '：' + (err as Error).message);
+        }
+      }
+      this.plan = fresh;
+      const skippedCount: number = fresh.duplicateCount + fresh.conflictCount;
+      let text: string = okCount > 0 ? ('成功导入 ' + String(okCount) + ' 个账号。') : '没有写入任何账号。';
+      if (skippedCount > 0) {
+        text = text + '跳过 ' + String(skippedCount) + ' 个完全重复或同名冲突的条目。';
+      }
+      const unimportableCount: number = fresh.unsupportedCount + this.skippedItems.length;
+      if (unimportableCount > 0) {
+        text = text + '另有 ' + String(unimportableCount) + ' 条无法导入，详情见下方。';
+      }
+      if (failures.length > 0) {
+        text = text + '写入失败 ' + String(failures.length) + ' 个。';
+      }
+      this.importResultText = text;
+      this.importFailures = failures;
+      this.panel = 'result';
+      if (okCount > 0) {
+        showPopupToast(this.getUIContext(), '已导入 ' + String(okCount) + ' 个账号');
+      } else if (failures.length > 0) {
+        showPopupToast(this.getUIContext(), '导入失败，请查看失败原因');
+      }
+    } catch (err) {
+      this.errorText = '导入失败：' + (err as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /* #endregion */
+
+  /* #region 展示辅助 */
+  private planItems(): ImportPlanItem[] {
+    return this.plan === null ? [] : this.plan.items;
+  }
+
+  private planCount(kind: string): number {
+    if (this.plan === null) {
+      return 0;
+    }
+    if (kind === IMPORT_STATUS_IMPORTABLE) {
+      return this.plan.importableCount;
+    }
+    if (kind === IMPORT_STATUS_DUPLICATE) {
+      return this.plan.duplicateCount;
+    }
+    if (kind === IMPORT_STATUS_CONFLICT) {
+      return this.plan.conflictCount;
+    }
+    return this.plan.unsupportedCount + this.skippedItems.length;
+  }
+
+  private planTotal(): number {
+    if (this.plan === null) {
+      return this.skippedItems.length;
+    }
+    return this.plan.totalCount + this.skippedItems.length;
+  }
+
+  private statusLabel(status: string): string {
+    if (status === IMPORT_STATUS_IMPORTABLE) {
+      return '可导入';
+    }
+    if (status === IMPORT_STATUS_DUPLICATE) {
+      return '完全重复';
+    }
+    if (status === IMPORT_STATUS_CONFLICT) {
+      return '同名冲突';
+    }
+    return '不支持';
+  }
+
+  private statusColor(status: string): ResourceColor {
+    if (status === IMPORT_STATUS_IMPORTABLE) {
+      return $r('app.color.accent');
+    }
+    if (status === IMPORT_STATUS_CONFLICT) {
+      return $r('app.color.warning_text');
+    }
+    if (status === IMPORT_STATUS_UNSUPPORTED) {
+      return $r('app.color.danger');
+    }
+    return $r('app.color.text_tertiary');
+  }
+
+  private itemDetail(parsed: ParsedOtpAuth): string {
+    return parsed.algorithm + ' · ' + String(parsed.digits) + ' 位 · ' + String(parsed.period) + ' 秒';
+  }
+
+  /* #endregion */
+
+  /* #region UI 构建器 */
+  private titleBarBack(): void {
+    this.closePage();
+  }
+
+  @Builder
+  destinationBuilder(name: string) {
+    if (name === DESTINATION_NAME) {
+      NavDestination() {
+        Scroll() {
+          Column() {
+            if (this.panel === 'sources') {
+              this.sourcesPanel()
+            } else if (this.panel === 'text') {
+              this.textPanel()
+            } else if (this.panel === 'google') {
+              this.googlePanel()
+            } else if (this.panel === 'preview') {
+              this.previewPanel()
+            } else {
+              this.resultPanel()
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 20, right: 20, top: 8, bottom: this.safeBottom + 24 })
+        }
+        .width('100%')
+        .height('100%')
+        .scrollBar(BarState.Off)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+      }
+      .title('从其他验证器导入', this.titleBarOptions)
+      .hideBackButton(false)
+      .onBackPressed(() => {
+        this.titleBarBack();
+        return true;
+      })
+      .backgroundColor($r('app.color.page_bg'))
+    }
+  }
+
+  @Builder
+  sourceRow(title: string, subtitle: string, action: () => void) {
+    Column() {
+      Text(title)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+      Text(subtitle)
+        .fontSize(12)
+        .fontColor($r('app.color.text_tertiary'))
+        .width('100%')
+        .margin({ top: 3 })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+    .onClick(() => {
+      this.errorText = '';
+      action();
+    })
+  }
+
+  @Builder
+  sectionLabel(text: string) {
+    Text(text)
+      .fontSize(13)
+      .fontColor($r('app.color.text_secondary'))
+      .width('100%')
+      .padding({ left: 4, top: 4, bottom: 6 })
+  }
+
+  @Builder
+  actionButton(text: string, primary: boolean, enabled: boolean, action: () => void) {
+    Button(text)
+      .width('100%')
+      .height(48)
+      .borderRadius(14)
+      .fontSize(16)
+      .backgroundColor(primary ? $r('app.color.accent') : $r('app.color.card_bg'))
+      .fontColor(primary ? Color.White : $r('app.color.text_primary'))
+      .enabled(enabled)
+      .opacity(enabled ? 1 : 0.5)
+      .onClick(() => {
+        action();
+      })
+  }
+
+  @Builder
+  errorNotice() {
+    if (this.errorText.length > 0) {
+      Text(this.errorText)
+        .fontSize(13)
+        .fontColor($r('app.color.danger'))
+        .width('100%')
+        .padding(12)
+        .backgroundColor($r('app.color.danger_bg'))
+        .borderRadius(10)
+    }
+  }
+
+  @Builder
+  sourcesPanel() {
+    Column({ space: 14 }) {
+      Text('所有导入都在本机离线完成：不上传账号、不读取无关数据。导入前会先显示预览，确认后才写入。')
+        .fontSize(13)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+
+      this.sectionLabel('选择来源')
+      Column() {
+        this.sourceRow('选择备份文件', '自动识别 2FAS / Aegis / Bitwarden / Ente 备份', () => {
+          this.chooseFile();
+        })
+        Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
+        this.sourceRow('粘贴 otpauth 链接或文本', '逐行 otpauth:// 链接，也支持 Ente 的 .txt 导出内容', () => {
+          this.panel = 'text';
+        })
+        Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
+        this.sourceRow('Google Authenticator 迁移二维码', '需要扫多张；先扫码收集，再预览保存', () => {
+          this.panel = 'google';
+          this.errorText = '';
+          this.refreshGoogleProgress();
+        })
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.card_bg'))
+      .borderRadius(16)
+
+      if (this.busy) {
+        Row({ space: 10 }) {
+          LoadingProgress().width(22).height(22).color($r('app.color.accent'))
+          Text('正在读取备份…')
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+        }
+        .width('100%')
+      }
+
+      this.errorNotice()
+
+      this.sectionLabel('需要重新绑定')
+      Column({ space: 8 }) {
+        Text('Authy 与 Microsoft Authenticator 没有可用的导出格式，无法一键迁移。请到原服务的安全设置添加或重新绑定验证器。确认新验证码可用前，请保留旧验证器及恢复码。')
+          .fontSize(12)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        Text('打开迁移指引')
+          .fontSize(14)
+          .fontColor($r('app.color.accent'))
+          .width('100%')
+          .onClick(() => {
+            this.getUIContext().getRouter().pushUrl({ url: 'pages/Migration' });
+          })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .backgroundColor($r('app.color.card_bg'))
+      .borderRadius(16)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  textPanel() {
+    Column({ space: 14 }) {
+      Text('把每个账号一行 otpauth:// 链接粘贴到下面。Ente 的未加密 .txt 导出可以直接整段粘贴。')
+        .fontSize(13)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+      TextArea({ placeholder: 'otpauth://totp/站点:账号?secret=...&issuer=...', text: this.sourceText })
+        .height(220)
+        .fontSize(13)
+        .backgroundColor($r('app.color.input_bg'))
+        .fontColor($r('app.color.text_primary'))
+        .placeholderColor($r('app.color.text_quaternary'))
+        .borderRadius(12)
+        .onChange((value: string) => {
+          this.sourceText = value;
+          this.errorText = '';
+        })
+      this.actionButton(this.busy ? '正在解析…' : '解析并预览', true, !this.busy, () => {
+        this.parsePastedText();
+      })
+      this.errorNotice()
+      Text('返回选择来源')
+        .fontSize(14)
+        .fontColor($r('app.color.accent'))
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 4, bottom: 12 })
+        .onClick(() => {
+          this.resetToSources();
+        })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  googlePanel() {
+    Column({ space: 14 }) {
+      Text('在旧手机的 Google Authenticator 打开「转移账号 → 导出账号」，然后扫描二维码。已有图片也可从相册逐张识别。')
+        .fontSize(13)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+      Column({ space: 8 }) {
+        Text('扫描进度')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+        Text(this.googlePageCount === 0 ? '还没有扫描任何二维码' : this.googleProgress)
+          .fontSize(14)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        if (this.googleBatchComplete && this.googleCollectedCount > 0) {
+          Text('已扫齐。预览时会检查已导入的账号。')
+            .fontSize(12)
+            .fontColor($r('app.color.success'))
+            .width('100%')
+        } else if (this.googleBatchComplete) {
+          Text('这批二维码不包含可预览的账号。')
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 112 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Start)
+      .padding(16)
+      .backgroundColor($r('app.color.card_bg'))
+      .borderRadius(16)
+
+      // 直接读取响应式状态，不通过值传递的 Builder 参数冻结相机返回前的 enabled。
+      if (!this.googleBatchComplete) {
+        Button(this.busy && !this.googleChoosingPhoto ? '正在处理…' :
+          (this.googlePageCount === 0 ? '扫描二维码' : '扫描下一张二维码'))
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .borderRadius(14)
+          .fontSize(16)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .enabled(!this.busy)
+          .opacity(this.busy ? 0.5 : 1)
+          .onClick(() => {
+            this.scanGooglePage();
+          })
+        Button(this.googleChoosingPhoto ? '正在识别…' : '从相册识别二维码', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .fontSize(16)
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.busy)
+          .onClick(() => {
+            this.scanGoogleFromAlbum();
+          })
+      }
+      if (this.googleCollectedCount > 0) {
+        Button((this.googleBatchComplete ? '预览 ' : '预览已扫描的 ') + String(this.googleCollectedCount) + ' 个账号')
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .borderRadius(14)
+          .fontSize(16)
+          .backgroundColor(this.googleBatchComplete ? $r('app.color.accent') : $r('app.color.card_bg'))
+          .fontColor(this.googleBatchComplete ? Color.White : $r('app.color.text_primary'))
+          .enabled(!this.busy)
+          .opacity(this.busy ? 0.5 : 1)
+          .onClick(() => {
+            this.previewGoogleBatch();
+          })
+      }
+      this.errorNotice()
+      Text('返回选择来源')
+        .fontSize(14)
+        .fontColor($r('app.color.accent'))
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 4, bottom: 12 })
+        .onClick(() => {
+          if (this.busy) return;
+          this.resetToSources();
+        })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  countCell(label: string, value: number, color: ResourceColor) {
+    Column({ space: 4 }) {
+      Text(String(value))
+        .fontSize(20)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(color)
+      Text(label)
+        .fontSize(11)
+        .fontColor($r('app.color.text_tertiary'))
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  previewPanel() {
+    Column({ space: 14 }) {
+      Column({ space: 4 }) {
+        Text(this.previewSource)
+          .fontSize(13)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        Text('共 ' + String(this.planTotal()) + ' 条，确认后才会写入本机')
+          .fontSize(17)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Row() {
+        this.countCell('可导入', this.planCount(IMPORT_STATUS_IMPORTABLE), $r('app.color.accent'))
+        this.countCell('完全重复', this.planCount(IMPORT_STATUS_DUPLICATE), $r('app.color.text_tertiary'))
+        this.countCell('同名冲突', this.planCount(IMPORT_STATUS_CONFLICT), $r('app.color.warning_text'))
+        this.countCell('不支持', this.planCount(IMPORT_STATUS_UNSUPPORTED), $r('app.color.danger'))
+      }
+      .width('100%')
+      .padding({ top: 14, bottom: 14 })
+      .backgroundColor($r('app.color.card_bg'))
+      .borderRadius(16)
+
+      if (this.previewNote.length > 0) {
+        Text(this.previewNote)
+          .fontSize(12)
+          .fontColor($r('app.color.warning_text'))
+          .width('100%')
+          .padding(12)
+          .backgroundColor($r('app.color.warning_bg'))
+          .borderRadius(10)
+      }
+
+      Column() {
+        ForEach(this.planItems(), (item: ImportPlanItem, index: number) => {
+          Column() {
+            Row() {
+              Column({ space: 3 }) {
+                Text(importedName(item.parsed))
+                  .fontSize(15)
+                  .fontColor($r('app.color.text_primary'))
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                Text(this.itemDetail(item.parsed) + ' · ' + item.source)
+                  .fontSize(11)
+                  .fontColor($r('app.color.text_tertiary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text(this.statusLabel(item.status))
+                .fontSize(12)
+                .fontColor(this.statusColor(item.status))
+                .margin({ left: 10 })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            if (item.reason.length > 0 && item.status !== IMPORT_STATUS_IMPORTABLE) {
+              Text(item.reason)
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+                .padding({ left: 16, right: 16, bottom: 10 })
+            }
+          }
+          .width('100%')
+          if (index < this.planItems().length - 1) {
+            Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
+          }
+        }, (item: ImportPlanItem, index: number) => item.source + '#' + String(index))
+      }
+      .width('100%')
+      .backgroundColor($r('app.color.card_bg'))
+      .borderRadius(16)
+
+      if (this.skippedItems.length > 0) {
+        this.sectionLabel('无法导入的条目')
+        Column() {
+          ForEach(this.skippedItems, (item: ImportSkip, index: number) => {
+            Column({ space: 2 }) {
+              Text(item.name.length > 0 ? item.name : item.source)
+                .fontSize(14)
+                .fontColor($r('app.color.text_primary'))
+                .width('100%')
+              Text(item.reason)
+                .fontSize(11)
+                .fontColor($r('app.color.text_tertiary'))
+                .width('100%')
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            if (index < this.skippedItems.length - 1) {
+              Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
+            }
+          }, (item: ImportSkip, index: number) => item.source + '#' + String(index))
+        }
+        .width('100%')
+        .backgroundColor($r('app.color.card_bg'))
+        .borderRadius(16)
+      }
+
+      if (this.planCount(IMPORT_STATUS_IMPORTABLE) === 0) {
+        Text('没有可新增的账号，未写入任何数据。')
+          .fontSize(13)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+      } else {
+        Button(this.busy ? '正在导入…' : ('导入 ' + String(this.planCount(IMPORT_STATUS_IMPORTABLE)) + ' 个账号'))
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .borderRadius(14)
+          .fontSize(16)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor(Color.White)
+          .enabled(!this.busy)
+          .opacity(this.busy ? 0.5 : 1)
+          .onClick(() => {
+            this.runImport();
+          })
+      }
+      this.errorNotice()
+      Text(this.planCount(IMPORT_STATUS_IMPORTABLE) === 0 ? '返回选择来源' : '取消导入')
+        .fontSize(14)
+        .fontColor($r('app.color.accent'))
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 4, bottom: 12 })
+        .onClick(() => {
+          this.resetToSources();
+        })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  resultPanel() {
+    Column({ space: 14 }) {
+      Text('导入结果')
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+      Text(this.importResultText)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .width('100%')
+        .padding(16)
+        .backgroundColor($r('app.color.card_bg'))
+        .borderRadius(16)
+
+      if (this.importFailures.length > 0) {
+        this.sectionLabel('写入失败的账号')
+        Column() {
+          ForEach(this.importFailures, (failure: string, index: number) => {
+            Text(failure)
+              .fontSize(12)
+              .fontColor($r('app.color.danger'))
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          }, (failure: string, index: number) => failure + '#' + String(index))
+        }
+        .width('100%')
+        .backgroundColor($r('app.color.card_bg'))
+        .borderRadius(16)
+      }
+
+      this.actionButton('完成', true, !this.busy, () => {
+        this.closePage();
+      })
+      this.actionButton('再导入一个来源', false, !this.busy, () => {
+        this.resetToSources();
+      })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /* #endregion */
+
+  /* #region build */
+  build() {
+    Column() {
+      Navigation(this.pathStack) {
+        Column()
+          .width('100%')
+          .height('100%')
+      }
+      .navDestination(this.destinationBuilder)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .mode(NavigationMode.Stack)
+      .width('100%')
+      .height('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.page_bg'))
+    .padding({ top: this.safeTop, bottom: this.safeBottom })
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+  /* #endregion */
+}

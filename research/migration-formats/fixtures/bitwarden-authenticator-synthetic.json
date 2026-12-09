@@ -1,0 +1,70 @@
+{
+  "encrypted": false,
+  "items": [
+    {
+      "id": "52A4DFB0-7B3C-4C7E-9E4F-1A2B3C4D5E6F",
+      "name": "GitHub",
+      "type": 1,
+      "favorite": false,
+      "login": {
+        "totp": "otpauth://totp/GitHub:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA1&digits=6&period=30",
+        "username": "alice@example.com"
+      }
+    },
+    {
+      "id": "6C2B8E1A-4F5D-4A6B-8C9D-0E1F2A3B4C5D",
+      "name": "Example Bank",
+      "type": 1,
+      "favorite": true,
+      "login": {
+        "totp": "otpauth://totp/Example%20Bank:bob@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example%20Bank&algorithm=SHA256&digits=8&period=60"
+      }
+    },
+    {
+      "id": "7D3C9F2B-5A6E-4B7C-9D0E-1F2A3B4C5D6E",
+      "name": "Steam",
+      "type": 1,
+      "favorite": false,
+      "login": {
+        "totp": "steam://KRSXG5CTMVRXEZLU"
+      }
+    },
+    {
+      "id": "8E4DA03C-6B7F-4C8D-A1E2-3F4A5B6C7D8E",
+      "name": "Bare Secret",
+      "type": 1,
+      "favorite": false,
+      "login": {
+        "totp": "MFRGGZDFMZTWQ2LK"
+      }
+    },
+    {
+      "id": "9F5EB14D-7C8A-4D9E-B2F3-4A5B6C7D8E9F",
+      "name": "No TOTP",
+      "type": 1,
+      "favorite": false,
+      "login": {
+        "username": "nobody@example.com"
+      }
+    },
+    {
+      "id": "A06FC25E-8D9B-4EAF-C3A4-5B6C7D8E9F0A",
+      "name": "No Login",
+      "type": 1,
+      "favorite": false
+    },
+    {
+      "id": "B17AD36F-9EAC-4FBA-D4B5-6C7D8E9F0A1B",
+      "name": "Null Fields",
+      "type": 1,
+      "favorite": false,
+      "folderId": null,
+      "organizationId": null,
+      "collectionIds": null,
+      "notes": null,
+      "login": {
+        "totp": "otpauth://totp/Null%20Fields?secret=GEZDGNBVGY3TQOJQ&issuer=Null%20Fields&algorithm=SHA1&digits=6&period=30"
+      }
+    }
+  ]
+}

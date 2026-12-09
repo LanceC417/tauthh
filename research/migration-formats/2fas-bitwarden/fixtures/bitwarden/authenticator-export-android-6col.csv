@@ -1,0 +1,4 @@
+folder,favorite,type,name,login_uri,login_totp
+,,1,GitHub,,otpauth://totp/GitHub:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA1&digits=6&period=30,GitHub,30,6
+,,1,Example Bank,,otpauth://totp/Example%20Bank:bob@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example%20Bank&algorithm=SHA256&digits=8&period=60,Example Bank,60,8
+,,1,Steam,,steam://KRSXG5CTMVRXEZLU,Steam,30,6

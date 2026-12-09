@@ -1,0 +1,78 @@
+/**
+ * 迁移导入文件读取：通过系统文件选择器选备份/导出文件（不需要存储权限）。
+ *
+ * 只做两件事：
+ * 1. 让用户选一个文件（2FAS / Aegis / Bitwarden / Ente 明文导出都用这一个入口，由解析层自动识别格式）；
+ * 2. 读成 UTF-8 文本，并在这里先卡一次文件大小，避免误选大文件把主线程撑爆。
+ */
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+import { IMPORT_MAX_FILE_CHARS } from './totp';
+
+/** 选中的导入文件：name 只用于展示来源，text 交给 lib/totp.ts 的格式识别。 */
+export interface PickedImportFile {
+  name: string;
+  text: string;
+}
+
+// 解析层按字符数限制（IMPORT_MAX_FILE_CHARS）；这里再按字节兜一次，避免超大文件先占满内存。
+const MAX_IMPORT_FILE_BYTES: number = 16 * 1024 * 1024;
+
+function fileNameFromUri(uri: string): string {
+  const lastSlash: number = uri.lastIndexOf('/');
+  const raw: string = lastSlash >= 0 ? uri.substring(lastSlash + 1) : uri;
+  try {
+    return decodeURIComponent(raw);
+  } catch (err) {
+    return raw;
+  }
+}
+
+/** 选择并读取一个迁移文件；用户取消返回 null。 */
+export async function pickImportFile(context: common.UIAbilityContext): Promise<PickedImportFile | null> {
+  if (canIUse('SystemCapability.FileManagement.UserFileService')) {
+    try {
+      const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+      const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = 1;
+      options.fileSuffixFilters = ['.2fas', '.json', '.txt', '.csv'];
+      const uris: Array<string> = await documentPicker.select(options);
+      if (uris.length === 0) {
+        return null;
+      }
+      const uri: string = uris[0];
+      const file: fs.File = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      try {
+        const stat: fs.Stat = fs.statSync(file.fd);
+        if (stat.size > MAX_IMPORT_FILE_BYTES) {
+          throw new Error('文件过大（超过 16MB），可能不是验证器导出文件');
+        }
+        if (stat.size < 8) {
+          throw new Error('文件内容为空或已损坏');
+        }
+        const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
+        const readLength: number = fs.readSync(file.fd, buffer);
+        if (readLength !== stat.size) {
+          throw new Error('文件读取不完整，请重试');
+        }
+        const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+        const text: string = decoder.decodeToString(new Uint8Array(buffer));
+        if (text.length > IMPORT_MAX_FILE_CHARS) {
+          throw new Error('文件过大（超过 ' + String(IMPORT_MAX_FILE_CHARS) + ' 字符）');
+        }
+        const picked: PickedImportFile = {
+          name: fileNameFromUri(uri),
+          text: text
+        };
+        return picked;
+      } finally {
+        fs.closeSync(file);
+      }
+    } catch (err) {
+      // Surface native picker / file I/O failures to the import screen; do not swallow them.
+      throw err as Error;
+    }
+  }
+  throw new Error('设备不支持选择文件');
+}

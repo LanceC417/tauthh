@@ -1,0 +1,120 @@
+{
+  "services": [
+    {
+      "name": "GitHub",
+      "secret": "JBSWY3DPEHPK3PXP",
+      "updatedAt": 1735689600000,
+      "serviceTypeID": "d0edd58d-e40a-444d-a440-e4907b0a22d6",
+      "otp": {
+        "account": "alice@example.com",
+        "issuer": "GitHub",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "TOTP",
+        "source": "Manual"
+      },
+      "order": {
+        "position": 0
+      },
+      "badge": {
+        "color": "Red"
+      },
+      "icon": {
+        "selected": "IconCollection",
+        "iconCollection": {
+          "id": "d0edd58d-e40a-444d-a440-e4907b0a22d6"
+        }
+      }
+    },
+    {
+      "name": "Example Bank",
+      "secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+      "updatedAt": 1735689600000,
+      "otp": {
+        "link": "otpauth://totp/Example%20Bank:bob@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example%20Bank&algorithm=SHA256&digits=8&period=60",
+        "account": "bob@example.com",
+        "issuer": "Example Bank",
+        "digits": 8,
+        "period": 60,
+        "algorithm": "SHA256",
+        "tokenType": "TOTP",
+        "source": "Link"
+      },
+      "order": {
+        "position": 1
+      },
+      "icon": {
+        "selected": "Label",
+        "label": {
+          "text": "EB",
+          "backgroundColor": "LightBlue"
+        },
+        "iconCollection": {
+          "id": "a5b3fb65-4ec5-43e6-8ec1-49e24ca9e7ad"
+        }
+      },
+      "groupId": "6f1c2a9e-3b7d-4c8e-9a1f-2d5b6c7e8f90"
+    },
+    {
+      "name": "Steam Guard",
+      "secret": "KRSXG5CTMVRXEZLU",
+      "updatedAt": 1735689600000,
+      "otp": {
+        "account": "steam-user",
+        "issuer": "Steam",
+        "digits": 5,
+        "period": 30,
+        "algorithm": "SHA1",
+        "tokenType": "STEAM",
+        "source": "Manual"
+      },
+      "order": {
+        "position": 2
+      },
+      "icon": {
+        "selected": "IconCollection",
+        "iconCollection": {
+          "id": "a5b3fb65-4ec5-43e6-8ec1-49e24ca9e7ad"
+        }
+      }
+    },
+    {
+      "name": "Legacy HOTP",
+      "secret": "MFRGGZDFMZTWQ2LK",
+      "updatedAt": 1735689600000,
+      "otp": {
+        "account": "hotp@example.com",
+        "issuer": "Legacy",
+        "digits": 6,
+        "period": 30,
+        "algorithm": "SHA1",
+        "counter": 7,
+        "tokenType": "HOTP",
+        "source": "Manual"
+      },
+      "order": {
+        "position": 3
+      },
+      "icon": {
+        "selected": "IconCollection",
+        "iconCollection": {
+          "id": "a5b3fb65-4ec5-43e6-8ec1-49e24ca9e7ad"
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "6f1c2a9e-3b7d-4c8e-9a1f-2d5b6c7e8f90",
+      "name": "Work",
+      "isExpanded": true,
+      "updatedAt": 1735689600000
+    }
+  ],
+  "updatedAt": 1735689600000,
+  "schemaVersion": 4,
+  "appVersionCode": 6010000,
+  "appVersionName": "6.1.0",
+  "appOrigin": "android"
+}
