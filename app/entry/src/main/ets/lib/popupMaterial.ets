@@ -11,7 +11,7 @@
  * - 模块级 promptAction.showToast / showDialog 自 API 18 起废弃，AlertDialog.show 自 API 18 起废弃
  *   （AlertDialog 类自 API 26 起废弃），统一改走 UIContext，避免 UI 上下文歧义；
  * - 老系统 / 不支持材质的设备只去掉材质，其余参数（文案、按钮顺序、回调）原样交给系统；
- * - 短提示、对话框和菜单统一请求 ULTRA_THIN，保留原生模态遮罩。
+ * - 短提示和菜单保留 ULTRA_THIN；模态对话框使用系统默认厚度 ULTRA_THICK，保留原生遮罩。
  * - ArkUI 的算力材质档位由设备和系统设定；ImmersiveStyle 表示样式，不是可设置的档位。
  */
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -54,13 +54,13 @@ export function titleBarMaterial(): SystemUiMaterial | undefined {
   return undefined;
 }
 
-// 确认框 / 对话框同样请求超薄材质，保留独立的模态遮罩。
+// 模态需要遮挡底层账号和验证码；恢复官方默认 ULTRA_THICK。厚度不是设备算力档位。
 export function dialogMaterial(): SystemUiMaterial | undefined {
   if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
     if (deviceInfo.apiAvailable('26.0.0')) {
       if (isImmersiveMaterialAvailable()) {
         return new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
+          style: uiMaterial.ImmersiveStyle.ULTRA_THICK,
           applyShadow: true
         });
       }

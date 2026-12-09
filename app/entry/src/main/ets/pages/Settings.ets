@@ -208,7 +208,7 @@ struct Settings {
   @State screenshotBlocked: boolean = true;
   // Fallback is checked against the manifest by tools/check_project.py.
   @State appVersion: string = 'v0.5.6';
-  private appBuild: number = 1000055;
+  private appBuild: number = 1000056;
   @State lastBackupText: string = '尚未备份';
   @State autoTimeOn: boolean = true;
   @State themeMode: string = THEME_MODE_SYSTEM;
