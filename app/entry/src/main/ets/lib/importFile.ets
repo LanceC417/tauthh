@@ -37,7 +37,14 @@ export async function pickImportFile(context: common.UIAbilityContext): Promise<
       const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
       options.maxSelectNumber = 1;
       options.fileSuffixFilters = ['.2fas', '.json', '.txt', '.csv'];
-      const uris: Array<string> = await documentPicker.select(options);
+      let uris: Array<string>;
+      try {
+        uris = await documentPicker.select(options);
+      } catch (_) {
+        // 用户取消时部分系统版本会以异常返回。取消不是错误：返回 null，
+        // 调用方必须静默复位 busy，不显示错误、不写状态。
+        return null;
+      }
       if (uris.length === 0) {
         return null;
       }

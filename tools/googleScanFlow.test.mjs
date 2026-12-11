@@ -32,7 +32,9 @@ function create() {
     pickPhotoQr: async (googleOnly) => { assert.equal(googleOnly, true); return photo; } };
   const Coordinator = new Function(...Object.keys(deps), program + ';return Coordinator;')(...Object.values(deps));
   const page = Object.assign(new Coordinator(), { googleState: null, panel: 'google', busy: false,
-    closing: false, getUIContext: () => ({ getHostContext: () => ({}) }) });
+    closing: false, getUIContext: () => ({ getHostContext: () => ({}) }),
+    // 扫码入口现在登记系统流程（避免回调里重复认证），测试用无副作用 stub。
+    beginSystemFlow: () => 1, endSystemFlow: () => {} });
   page.refreshGoogleProgress();
   return { page, capture: async (index) => { scan = async () => ({ originalValue: qr(index) }); await page.scanGooglePage(); },
     cancel: async () => { scan = async () => { throw { code: 1000500002 }; }; await page.scanGooglePage(); },

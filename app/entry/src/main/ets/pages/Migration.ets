@@ -20,6 +20,7 @@ import {
 } from '../lib/migration';
 import { setWindowPrivacy } from '../lib/privacy';
 import { showPopupAlert, showPopupDialog, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
@@ -464,25 +465,32 @@ struct Migration {
   }
 
   build() {
-    Column() {
-      // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
-      Navigation(this.pathStack) {
-        Column()
-          .width('100%')
-          .height('100%')
+    // 迁移助手虽不含账号密钥，也与其他页面一样由全局锁统一遮蔽。
+    Stack() {
+      Column() {
+        // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
+        Navigation(this.pathStack) {
+          Column()
+            .width('100%')
+            .height('100%')
+        }
+        .navDestination(this.destinationBuilder)
+        .hideBackButton(true)
+        .hideToolBar(true)
+        .mode(NavigationMode.Stack)
+        .width('100%')
+        .height('100%')
       }
-      .navDestination(this.destinationBuilder)
-      .hideBackButton(true)
-      .hideToolBar(true)
-      .mode(NavigationMode.Stack)
       .width('100%')
       .height('100%')
+      .backgroundColor($r('app.color.page_bg'))
+      .padding({ top: this.safeTop, bottom: this.safeBottom })
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      AppLockCover()
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
-    .padding({ top: this.safeTop, bottom: this.safeBottom })
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
   /* #endregion */
 }

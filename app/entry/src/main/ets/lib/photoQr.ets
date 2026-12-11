@@ -19,7 +19,9 @@ export async function pickPhotoQr(googleOnly: boolean): Promise<string | null> {
     const selection: photoAccessHelper.PhotoSelectResult = await picker.select(options);
     uris = selection.photoUris;
   } catch (_) {
-    throw new Error('无法打开相册选择器，请重试');
+    // 系统相册选择器在用户取消时可能以异常返回。取消属于正常操作：
+    // 统一当作“没选图片”返回 null，页面不得据此显示错误或写入任何状态。
+    return null;
   }
   if (!uris || uris.length === 0) {
     return null;

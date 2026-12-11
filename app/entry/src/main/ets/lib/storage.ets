@@ -9,18 +9,45 @@
  *
  * 空库时 asset.query 会报 24000002（asset not found），这里统一按"空列表"处理，
  * 避免首启空库时把英文错误直接显示到首页。
+ *
+ * 更新事务（v0.5.6 起）：asset.update 不支持 DATA_LABEL_CRITICAL_1，旧实现是
+ * "读出 → 删除 → 重新写入"，进程在删除后被杀会丢账号。现在 updateAccount 走
+ * lib/accountTx.ts 的 runUpdateTx：先把新值写到临时 alias（~upd~...），再删旧
+ * alias、写正式 alias、删临时 alias。任何一步失败/中断，账号要么是旧值、要么
+ * 是新值，临时副本由 loadAllAccounts 之前的 recoverUpdateTx 补回/清理。
+ * 临时 alias 对用户完全不可见（loadAllAccounts / countAccounts 过滤，
+ * deleteAllAccounts 一并清理）。
  */
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountRecord,
   StoredAccount,
   encodeMetadata,
   decodeMetadata,
-  utf8Encode
+  utf8Encode,
+  utf8Decode
 } from '../lib/totp';
+import {
+  TxAccountRecord,
+  TxStore,
+  TxStoredAccount,
+  TxTempEntry,
+  isUpdateAlias,
+  recoverUpdateTx,
+  runUpdateTx
+} from './accountTx';
+
+const TAG: string = 'tauthh';
 
 const ERROR_ASSET_NOT_FOUND: number = 24000002;
+
+/** 恢复中断更新的单飞 Promise；失败时置空，下一次读取再重试。 */
+let updateRecoveryTask: Promise<void> | null = null;
+
+/** 更新事务 nonce 的进程内序号，和毫秒时间戳、随机数一起避免同一记录多次更新撞名。 */
+let updateNonceSeed: number = 0;
 
 function isAssetNotFound(err: BusinessError): boolean {
   return err.code === ERROR_ASSET_NOT_FOUND;
@@ -54,17 +81,205 @@ async function querySecret(alias: string): Promise<Uint8Array | null> {
   return rawSecret;
 }
 
+/** 读取属性查询结果里的 ALIAS（事务层需要它区分正式/临时条目）。 */
+function readAlias(item: asset.AssetMap): string {
+  const rawAlias = item.get(asset.Tag.ALIAS);
+  if (!(rawAlias instanceof Uint8Array)) {
+    return '';
+  }
+  return utf8Decode(rawAlias);
+}
+
+/** 按 alias 删除；不存在视为成功。 */
+async function removeByAlias(alias: string): Promise<void> {
+  const query: asset.AssetMap = new Map();
+  query.set(asset.Tag.ALIAS, utf8Encode(alias));
+  try {
+    await asset.remove(query);
+  } catch (err) {
+    if (isAssetNotFound(err as BusinessError)) {
+      return;
+    }
+    throw err as Error;
+  }
+}
+
+/** AccountRecord → 事务层元数据（字段逐一拷贝，ArkTS 不支持对象展开）。 */
+function toTxRecord(record: AccountRecord): TxAccountRecord {
+  const converted: TxAccountRecord = {
+    id: record.id,
+    issuer: record.issuer,
+    account: record.account,
+    algorithm: record.algorithm,
+    digits: record.digits,
+    period: record.period,
+    type: record.type,
+    counter: record.counter,
+    sortOrder: record.sortOrder,
+    iconKey: record.iconKey,
+    createdAt: record.createdAt
+  };
+  return converted;
+}
+
+/** 事务层元数据 → AccountRecord。 */
+function toAccountRecord(record: TxAccountRecord): AccountRecord {
+  const converted: AccountRecord = {
+    id: record.id,
+    issuer: record.issuer,
+    account: record.account,
+    algorithm: record.algorithm,
+    digits: record.digits,
+    period: record.period,
+    type: record.type,
+    counter: record.counter,
+    sortOrder: record.sortOrder,
+    iconKey: record.iconKey,
+    createdAt: record.createdAt
+  };
+  return converted;
+}
+
+function toTxStoredAccount(stored: StoredAccount): TxStoredAccount {
+  const converted: TxStoredAccount = {
+    record: toTxRecord(stored.record),
+    secret: stored.secret
+  };
+  return converted;
+}
+
+/** 按 alias 读取完整 StoredAccount（元数据 + 种子），更新前取旧 secret 用。 */
+async function queryStoredAccount(alias: string): Promise<StoredAccount | null> {
+  const query: asset.AssetMap = new Map();
+  query.set(asset.Tag.ALIAS, utf8Encode(alias));
+  query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+  const result: Array<asset.AssetMap> = await safeQuery(query);
+  if (result.length === 0) {
+    return null;
+  }
+  const rawMeta = result[0].get(asset.Tag.DATA_LABEL_CRITICAL_1);
+  const rawSecret = result[0].get(asset.Tag.SECRET);
+  if (!(rawMeta instanceof Uint8Array) || !(rawSecret instanceof Uint8Array)) {
+    return null;
+  }
+  const record: AccountRecord = decodeMetadata(rawMeta);
+  const stored: StoredAccount = {
+    record: record,
+    secret: rawSecret
+  };
+  return stored;
+}
+
 /**
- * 读取全部账号：先只取属性中的元数据，再按 id 逐条取种子。
- * 单条元数据损坏/种子缺失会跳过，不阻塞其他账号。最后按 sortOrder 排序。
+ * Asset Store 的事务适配器：alias=record.id（正式）/ ~upd~...（临时），
+ * 与旧存储格式保持一致（同一套 ALIAS / SECRET / DATA_LABEL_CRITICAL_1）。
+ */
+class AssetTxStore implements TxStore<TxStoredAccount> {
+  async add(alias: string, value: TxStoredAccount): Promise<void> {
+    const attrs: asset.AssetMap = new Map();
+    attrs.set(asset.Tag.ALIAS, utf8Encode(alias));
+    attrs.set(asset.Tag.SECRET, value.secret);
+    attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+    attrs.set(asset.Tag.DATA_LABEL_CRITICAL_1, encodeMetadata(toAccountRecord(value.record)));
+    await asset.add(attrs);
+  }
+
+  async remove(alias: string): Promise<void> {
+    await removeByAlias(alias);
+  }
+
+  async listAliases(): Promise<string[]> {
+    const query: asset.AssetMap = new Map();
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
+    const result: Array<asset.AssetMap> = await safeQuery(query);
+    const aliases: string[] = [];
+    for (let i = 0; i < result.length; i++) {
+      const alias: string = readAlias(result[i]);
+      if (alias.length > 0) {
+        aliases.push(alias);
+      }
+    }
+    if (result.length > 0 && aliases.length === 0) {
+      // 属性查询没返回 ALIAS 时无法识别事务临时副本；只告警，不影响正常读写。
+      hilog.warn(0x0000, TAG, 'asset attribute query returned no ALIAS; update recovery unavailable');
+    }
+    return aliases;
+  }
+
+  async listTemp(): Promise<Array<TxTempEntry<TxStoredAccount>>> {
+    const aliases: string[] = await this.listAliases();
+    const temps: Array<TxTempEntry<TxStoredAccount>> = [];
+    for (let i = 0; i < aliases.length; i++) {
+      const alias: string = aliases[i];
+      if (!isUpdateAlias(alias)) {
+        continue;
+      }
+      const stored: StoredAccount | null = await queryStoredAccount(alias);
+      if (stored === null) {
+        continue;
+      }
+      const entry: TxTempEntry<TxStoredAccount> = {
+        alias: alias,
+        value: toTxStoredAccount(stored)
+      };
+      temps.push(entry);
+    }
+    return temps;
+  }
+}
+
+/** 恢复一次中断的更新事务；失败只打日志，不抛给页面。 */
+async function runUpdateRecoveryOnce(): Promise<void> {
+  try {
+    const summary = await recoverUpdateTx<TxStoredAccount>(new AssetTxStore());
+    if (summary.failed > 0) {
+      // 有临时副本没恢复成功：清掉单飞标记，下一次读取/更新再试，避免账号一直不可见。
+      updateRecoveryTask = null;
+      hilog.warn(0x0000, TAG, 'account update recovery incomplete: recovered=%{public}d failed=%{public}d',
+        summary.recovered, summary.failed);
+    } else if (summary.recovered > 0) {
+      hilog.info(0x0000, TAG, 'account update recovery done: recovered=%{public}d', summary.recovered);
+    }
+  } catch (err) {
+    // 恢复失败不能阻塞读取；置空单飞 Promise，下一次 loadAllAccounts 再试。
+    updateRecoveryTask = null;
+    hilog.error(0x0000, TAG, 'account update recovery failed: %{public}s', (err as Error).message);
+  }
+}
+
+/** 单飞：同一次启动里只跑一次恢复，除非上一次失败。 */
+function ensureUpdateRecovery(): Promise<void> {
+  if (updateRecoveryTask === null) {
+    updateRecoveryTask = runUpdateRecoveryOnce();
+  }
+  return updateRecoveryTask;
+}
+
+/** 生成一次更新事务的 nonce（调用方传入，accountTx 本身保持确定性）。 */
+function nextUpdateNonce(): string {
+  updateNonceSeed = updateNonceSeed + 1;
+  return Date.now().toString(36) + '-' + Math.floor(Math.random() * 100000000).toString(36)
+    + '-' + updateNonceSeed.toString(36);
+}
+
+/**
+ * 读取全部账号：先补完中断的更新事务，再只取属性中的元数据，按 id 逐条取种子。
+ * 临时 alias（事务副本）对用户不可见。单条元数据损坏/种子缺失会跳过，不阻塞其他账号。
+ * 最后按 sortOrder 排序。
  */
 export async function loadAllAccounts(): Promise<StoredAccount[]> {
+  await ensureUpdateRecovery();
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
   const result: Array<asset.AssetMap> = await safeQuery(query);
   const accounts: StoredAccount[] = [];
   for (let i = 0; i < result.length; i++) {
     const item: asset.AssetMap = result[i];
+    const alias: string = readAlias(item);
+    if (alias.length > 0 && isUpdateAlias(alias)) {
+      // 事务临时副本：只由恢复流程处理，绝不能出现在账号列表里。
+      continue;
+    }
     const rawMeta = item.get(asset.Tag.DATA_LABEL_CRITICAL_1);
     if (!(rawMeta instanceof Uint8Array)) {
       continue;
@@ -108,83 +323,59 @@ export async function addAccount(account: StoredAccount): Promise<void> {
 
 /** 删除单个账号；不存在时视为成功。 */
 export async function deleteAccount(id: string): Promise<void> {
-  const query: asset.AssetMap = new Map();
-  query.set(asset.Tag.ALIAS, utf8Encode(id));
-  try {
-    await asset.remove(query);
-  } catch (err) {
-    if (isAssetNotFound(err as BusinessError)) {
-      return;
-    }
-    throw err as Error;
-  }
-}
-
-/** 按 alias 读取完整 StoredAccount（元数据 + 种子），更新/回滚时用。 */
-async function queryStoredAccount(alias: string): Promise<StoredAccount | null> {
-  const query: asset.AssetMap = new Map();
-  query.set(asset.Tag.ALIAS, utf8Encode(alias));
-  query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
-  const result: Array<asset.AssetMap> = await safeQuery(query);
-  if (result.length === 0) {
-    return null;
-  }
-  const rawMeta = result[0].get(asset.Tag.DATA_LABEL_CRITICAL_1);
-  const rawSecret = result[0].get(asset.Tag.SECRET);
-  if (!(rawMeta instanceof Uint8Array) || !(rawSecret instanceof Uint8Array)) {
-    return null;
-  }
-  const record: AccountRecord = decodeMetadata(rawMeta);
-  const stored: StoredAccount = {
-    record: record,
-    secret: rawSecret
-  };
-  return stored;
+  await removeByAlias(id);
 }
 
 /**
  * 更新账号元数据（站点名/账号名等）。
- * 说明：asset.update 不支持 DATA_LABEL_CRITICAL_1，因此采用"读出旧数据 → 删除 → 重新写入"，
- * 失败时用旧数据回滚，避免账号丢失。
+ * 改用临时 alias 事务（runUpdateTx）：保留旧 seed，任何一步失败都不会丢账号，
+ * 中断残留由 loadAllAccounts 前的 recoverUpdateTx 处理。
  */
 export async function updateAccount(record: AccountRecord): Promise<void> {
-  const old: StoredAccount | null = await queryStoredAccount(record.id);
+  await ensureUpdateRecovery();
+  let old: StoredAccount | null = await queryStoredAccount(record.id);
+  if (old === null) {
+    // 上一次事务中断且恢复失败时，正式 alias 可能暂时缺失：再恢复一次再读。
+    await runUpdateRecoveryOnce();
+    old = await queryStoredAccount(record.id);
+  }
   if (old === null) {
     throw new Error('账号不存在，请重新打开');
-  }
-  const query: asset.AssetMap = new Map();
-  query.set(asset.Tag.ALIAS, utf8Encode(record.id));
-  try {
-    await asset.remove(query);
-  } catch (err) {
-    throw err as Error;
   }
   const updated: StoredAccount = {
     record: record,
     secret: old.secret
   };
+  const store: TxStore<TxStoredAccount> = new AssetTxStore();
   try {
-    await addAccount(updated);
+    await runUpdateTx<TxStoredAccount>(store, toTxStoredAccount(updated), nextUpdateNonce());
   } catch (err) {
-    try {
-      await addAccount(old);
-    } catch (rollbackErr) {
-      // 回滚也失败时，把原始错误抛出
-    }
+    // 事务失败会留下临时副本：清掉单飞标记，让下一次读取先恢复它。
+    updateRecoveryTask = null;
     throw err as Error;
   }
 }
 
-/** 统计账号数量（只查属性，不读种子）。 */
+/** 统计账号数量（只查属性，不读种子；事务临时副本不计入）。 */
 export async function countAccounts(): Promise<number> {
+  await ensureUpdateRecovery();
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
   const result: Array<asset.AssetMap> = await safeQuery(query);
-  return result.length;
+  let count: number = 0;
+  for (let i = 0; i < result.length; i++) {
+    const alias: string = readAlias(result[i]);
+    if (alias.length > 0 && isUpdateAlias(alias)) {
+      continue;
+    }
+    count = count + 1;
+  }
+  return count;
 }
 
 /** 删除全部账号（仅清本机安全存储，不影响已导出的备份文件）。单条失败继续删下一条。 */
 export async function deleteAllAccounts(): Promise<number> {
+  await ensureUpdateRecovery();
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
   const result: Array<asset.AssetMap> = await safeQuery(query);
@@ -195,10 +386,19 @@ export async function deleteAllAccounts(): Promise<number> {
       continue;
     }
     try {
-      const record: AccountRecord = decodeMetadata(rawMeta);
-      const removeQuery: asset.AssetMap = new Map();
-      removeQuery.set(asset.Tag.ALIAS, utf8Encode(record.id));
-      await asset.remove(removeQuery);
+      const alias: string = readAlias(result[i]);
+      if (alias.length > 0 && isUpdateAlias(alias)) {
+        // 事务临时副本不是用户可见账号：一并清理，但不计入返回数量。
+        await removeByAlias(alias);
+        continue;
+      }
+      if (alias.length > 0) {
+        // 用真实 alias 删除，避免事务临时副本残留。
+        await removeByAlias(alias);
+      } else {
+        const record: AccountRecord = decodeMetadata(rawMeta);
+        await removeByAlias(record.id);
+      }
       removed = removed + 1;
     } catch (err) {
       // 单条删除失败不影响其它账号

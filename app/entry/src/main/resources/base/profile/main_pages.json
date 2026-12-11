@@ -5,6 +5,7 @@
     "pages/Settings",
     "pages/Migration",
     "pages/EditAccount",
-    "pages/Import"
+    "pages/Import",
+    "pages/Privacy"
   ]
 }

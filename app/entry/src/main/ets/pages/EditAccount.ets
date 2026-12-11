@@ -16,12 +16,15 @@ import {
   ParsedOtpAuth,
   StoredAccount,
   base32Encode,
-  buildOtpAuthUri
+  buildOtpAuthUri,
+  findNameConflict
 } from '../lib/totp';
 import { loadAllAccounts, updateAccount, deleteAccount } from '../lib/storage';
 import { moveAccountToTop, moveAccountUp, moveAccountDown } from '../lib/reorder';
 import { setWindowPrivacy } from '../lib/privacy';
 import { showPopupAlert, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { AppLockGate } from '../lib/appLockGate';
+import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
@@ -41,6 +44,9 @@ struct EditAccount {
   @State busy: boolean = false;
   @State @Watch('onQrVisibilityChange') showQr: boolean = false;
   @State exportUri: string = '';
+  // 全局应用锁状态：锁定时先遮蔽；后台清理会立刻收起含密钥的二维码并恢复窗口防截屏状态。
+  @StorageProp('appLockLocked') @Watch('onGlobalLockChanged') appLockLocked: boolean = true;
+  private lockCleanupId: number = -1;
   private editingId: string = '';
   private secret: Uint8Array = new Uint8Array(0);
   private algorithm: string = 'SHA1';
@@ -61,6 +67,13 @@ struct EditAccount {
   private titleTextModifier: TextModifier = new TextModifier();
 
   aboutToAppear(): void {
+    try {
+      this.lockCleanupId = AppLockGate.get().registerCleanup(() => {
+        this.handleLockedCleanup();
+      });
+    } catch (err) {
+      this.lockCleanupId = -1;
+    }
     this.titleTextModifier.fontSize(18);
     this.titleTextModifier.fontWeight(FontWeight.Bold);
     this.titleTextModifier.fontColor($r('app.color.text_primary'));
@@ -73,6 +86,37 @@ struct EditAccount {
   onPageShow(): void {
     setWindowPrivacy(this.appContext(), this.showQr);
     this.ensureDestination();
+  }
+
+  aboutToDisappear(): void {
+    if (this.lockCleanupId >= 0) {
+      try {
+        AppLockGate.get().unregisterCleanup(this.lockCleanupId);
+      } catch (err) {
+        // 门控未安装时忽略。
+      }
+      this.lockCleanupId = -1;
+    }
+    // 二维码含密钥：离开页面必须收起并恢复窗口防截屏状态。
+    this.hideQr();
+    this.secret = new Uint8Array(0);
+  }
+
+  // 全局锁生效 / 后台清理：先遮蔽，再收起二维码并清掉导出链接（含密钥的 UI 数据）。
+  // 不主动跳转，解锁后用户可继续编辑；种子仍保留在当前页面内存中用于保存。
+  private handleLockedCleanup(): void {
+    this.hideQr();
+  }
+
+  private onGlobalLockChanged(): void {
+    if (this.appLockLocked) {
+      this.handleLockedCleanup();
+    }
+  }
+
+  private hideQr(): void {
+    this.showQr = false;
+    this.exportUri = '';
   }
 
   // 系统返回键：与官方返回键走同一出口。
@@ -103,6 +147,7 @@ struct EditAccount {
       return;
     }
     this.closing = true;
+    this.hideQr();
     this.getUIContext().getRouter().back();
   }
 
@@ -155,6 +200,8 @@ struct EditAccount {
   }
 
   // 保存：只更新元数据，sortOrder/createdAt 原样带回，避免覆盖排序和创建时间。
+  // 保存前按与恢复备份一致的规则检查同名账号（issuer+account，排除自己）：
+  // 同名不会覆盖任何账号，但会产生无法区分的两个条目，所以默认不保存，由用户显式选择是否仍然保存。
   private async save(): Promise<void> {
     if (this.editingId.length === 0 || this.busy) {
       return;
@@ -163,6 +210,48 @@ struct EditAccount {
     const account: string = this.account.trim();
     if (issuer.length === 0 && account.length === 0) {
       this.errorText = '站点名称和账号不能都为空';
+      return;
+    }
+    this.busy = true;
+    this.errorText = '';
+    let conflict: StoredAccount | null = null;
+    try {
+      const existing: StoredAccount[] = await loadAllAccounts();
+      conflict = findNameConflict(existing, issuer, account, this.editingId);
+    } catch (err) {
+      this.errorText = '无法读取现有账号，请重试';
+      this.busy = false;
+      return;
+    }
+    this.busy = false;
+    if (conflict !== null) {
+      const other: AccountRecord = conflict.record;
+      const otherName: string = (other.issuer.length > 0 ? other.issuer : '未命名站点')
+        + (other.account.length > 0 ? ' / ' + other.account : '');
+      showPopupAlert(this.getUIContext(), {
+        title: '存在同名账号',
+        message: '已有账号「' + otherName + '」。保存后会出现两个无法区分的同名条目，已有账号不会被覆盖。是否仍然保存？',
+        primaryButton: {
+          value: '取消',
+          action: () => {
+            // 默认不保存：保持原账号不变。
+          }
+        },
+        secondaryButton: {
+          value: '仍然保存',
+          action: () => {
+            this.persistSave(issuer, account);
+          }
+        }
+      });
+      return;
+    }
+    await this.persistSave(issuer, account);
+  }
+
+  // 实际写入：与旧实现一致，只更新元数据字段。
+  private async persistSave(issuer: string, account: string): Promise<void> {
+    if (this.busy || this.closing) {
       return;
     }
     this.busy = true;
@@ -472,25 +561,32 @@ struct EditAccount {
   }
 
   build() {
-    Column() {
-      // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
-      Navigation(this.pathStack) {
-        Column()
-          .width('100%')
-          .height('100%')
+    // 全局锁遮蔽必须盖住编辑表单与含密钥的导出二维码。
+    Stack() {
+      Column() {
+        // 根 Navigation 不设标题 + 隐藏返回键 → 不显示根标题栏，整页只有 NavDestination 上的官方返回键。
+        Navigation(this.pathStack) {
+          Column()
+            .width('100%')
+            .height('100%')
+        }
+        .navDestination(this.destinationBuilder)
+        .hideBackButton(true)
+        .hideToolBar(true)
+        .mode(NavigationMode.Stack)
+        .width('100%')
+        .height('100%')
       }
-      .navDestination(this.destinationBuilder)
-      .hideBackButton(true)
-      .hideToolBar(true)
-      .mode(NavigationMode.Stack)
       .width('100%')
       .height('100%')
+      .backgroundColor($r('app.color.page_bg'))
+      .padding({ top: this.safeTop, bottom: this.safeBottom })
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      AppLockCover()
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
-    .padding({ top: this.safeTop, bottom: this.safeBottom })
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
   /* #endregion */
 }

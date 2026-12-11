@@ -4,6 +4,8 @@
  */
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const AUTH_TIMEOUT_MS: number = 120000;
 
@@ -20,33 +22,51 @@ function randomChallenge(): Uint8Array {
   throw new Error('设备不支持安全随机数');
 }
 
-/** 设备是否至少有一种可用的 ATL3 认证方式（指纹/人脸/PIN）。 */
-export function isUserAuthAvailable(): boolean {
-  const types: userAuth.UserAuthType[] = [
+/** 仅请求已录入且在当前设备上支持 ATL3 的方式。 */
+function availableAuthTypes(): userAuth.UserAuthType[] {
+  const candidates: userAuth.UserAuthType[] = [
+    userAuth.UserAuthType.PIN,
     userAuth.UserAuthType.FINGERPRINT,
-    userAuth.UserAuthType.FACE,
-    userAuth.UserAuthType.PIN
+    userAuth.UserAuthType.FACE
   ];
-  for (let i = 0; i < types.length; i++) {
+  const available: userAuth.UserAuthType[] = [];
+  for (let i = 0; i < candidates.length; i++) {
     try {
-      userAuth.getAvailableStatus(types[i], userAuth.AuthTrustLevel.ATL3);
-      return true;
+      userAuth.getAvailableStatus(candidates[i], userAuth.AuthTrustLevel.ATL3);
+      available.push(candidates[i]);
     } catch (err) {
-      // 继续尝试下一种认证方式
+      // 某种凭据不可用时仍可使用设备已录入的其他方式。
     }
   }
-  return false;
+  // 不带 PIN 时使用单一生物识别方式；双生物识别的独立组合需要自定义认证导航。
+  if (available.length === 2 && available[0] !== userAuth.UserAuthType.PIN) {
+    return [available[0]];
+  }
+  return available;
+}
+
+export function isUserAuthAvailable(): boolean {
+  return availableAuthTypes().length > 0;
+}
+
+export interface AppAuthOutcome {
+  ok: boolean;
+  feedback: string;
 }
 
 /**
  * 调用系统统一身份认证控件。
  * 用 settled + 超时兜底，保证 Promise 一定会 resolve，不会卡在锁定页。
  */
-export function authenticate(reason: string): Promise<boolean> {
-  return new Promise<boolean>((resolve: (value: boolean) => void) => {
+export async function authenticate(reason: string): Promise<boolean> {
+  return (await authenticateWithFeedback(reason)).ok;
+}
+
+export function authenticateWithFeedback(reason: string): Promise<AppAuthOutcome> {
+  return new Promise<AppAuthOutcome>((resolve: (value: AppAuthOutcome) => void) => {
     let settled: boolean = false;
     let timerId: number = -1;
-    const finish = (value: boolean): void => {
+    const finish = (ok: boolean, feedback: string): void => {
       if (settled) {
         return;
       }
@@ -54,32 +74,50 @@ export function authenticate(reason: string): Promise<boolean> {
       if (timerId >= 0) {
         clearTimeout(timerId);
       }
-      resolve(value);
+      resolve({ ok: ok, feedback: feedback });
     };
     // 系统认证控件异常时兜底，避免 Promise 永不返回导致一直卡在锁定页
     timerId = setTimeout(() => {
-      finish(false);
+      finish(false, '系统验证超时，请重试');
     }, AUTH_TIMEOUT_MS);
     try {
+      const types: userAuth.UserAuthType[] = availableAuthTypes();
+      if (types.length === 0) {
+        finish(false, '无可用验证方式，请先在系统设置中配置锁屏密码或生物识别');
+        return;
+      }
       const authParam: userAuth.AuthParam = {
         challenge: randomChallenge(),
-        authType: [userAuth.UserAuthType.PIN, userAuth.UserAuthType.FINGERPRINT, userAuth.UserAuthType.FACE],
+        authType: types,
         authTrustLevel: userAuth.AuthTrustLevel.ATL3
       };
       const widgetParam: userAuth.WidgetParam = {
-        title: reason,
-        navigationButtonText: '取消'
+        title: reason
       };
       const instance: userAuth.UserAuthInstance = userAuth.getUserAuthInstance(authParam, widgetParam);
       const callback: userAuth.IAuthCallback = {
         onResult: (result: userAuth.UserAuthResult) => {
-          finish(result.result === userAuth.UserAuthResultCode.SUCCESS);
+          if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
+            finish(true, '');
+          } else if (result.result === userAuth.UserAuthResultCode.CANCELED) {
+            finish(false, '已取消系统验证');
+          } else {
+            hilog.warn(0, 'TauthHAppLock', 'UserAuth result: %{public}d', result.result);
+            finish(false, '系统验证未通过（' + String(result.result) + '）');
+          }
         }
       };
       instance.on('result', callback);
       instance.start();
     } catch (err) {
-      finish(false);
+      const code: number = (err as BusinessError).code;
+      if (typeof code === 'number') {
+        hilog.warn(0, 'TauthHAppLock', 'UserAuth start error: %{public}d', code);
+        finish(false, '无法打开系统验证（' + String(code) + '）');
+      } else {
+        hilog.warn(0, 'TauthHAppLock', 'UserAuth could not prepare authentication');
+        finish(false, '无法准备系统验证，请重试');
+      }
     }
   });
 }

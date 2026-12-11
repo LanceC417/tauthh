@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "TauthH Authenticator"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "TauthH Authenticator"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "TauthH"
+    },
+    {
+      "name": "launcher_scan",
+      "value": "Scan"
+    },
+    {
+      "name": "camera_permission_reason",
+      "value": "Used only when you start a scan to import accounts from a QR code."
+    }
+  ]
+}

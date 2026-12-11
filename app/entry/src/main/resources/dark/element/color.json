@@ -1,5 +1,6 @@
 {
   "color": [
+    { "name": "modal_glass_tint", "value": "#301C1E24" },
     {
       "name": "start_window_background",
       "value": "#101114"
@@ -74,11 +75,11 @@
     },
     {
       "name": "text_tertiary",
-      "value": "#8B909A"
+      "value": "#9BA1AC"
     },
     {
       "name": "text_quaternary",
-      "value": "#666B74"
+      "value": "#8F95A0"
     },
     {
       "name": "accent",
@@ -130,7 +131,7 @@
     },
     {
       "name": "on_accent",
-      "value": "#FFFFFF"
+      "value": "#101114"
     }
   ]
 }

@@ -20,15 +20,17 @@ import {
   OtpConfig,
   StoredAccount,
   base32Decode,
-  generateAccountId,
-  generateTOTP
+  generateTOTP,
+  allocateRestoreId,
+  planRestoreBackup,
+  RestorePlan
 } from '../lib/totp';
 import { deviceHmac } from '../lib/hmac';
 import { loadAllAccounts, addAccount } from '../lib/storage';
 import { encryptBackup, decryptBackup, backupMinPasswordLength } from '../lib/backup';
 import { saveBackupFile, pickBackupFile } from '../lib/backupFile';
 import { saveBackupToDefaultDir } from '../lib/backupDir';
-import { authenticate, isUserAuthAvailable } from '../lib/applock';
+import { AppAuthOutcome, authenticateWithFeedback } from '../lib/applock';
 import {
   isAppLockEnabled,
   setAppLockEnabled,
@@ -46,8 +48,10 @@ import {
 } from '../lib/settings';
 import { isAutoTimeEnabled } from '../lib/timecheck';
 import { setWindowPrivacy } from '../lib/privacy';
-import { showPopupAlert, showPopupToast, dialogMaterial } from '../lib/popupMaterial';
+import { dialogWidth, dialogMaterial, showPopupAlert, showPopupToast } from '../lib/popupMaterial';
 import { HomeSurfaceModifier } from '../lib/homeSurface';
+import { AppLockGate } from '../lib/appLockGate';
+import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 /* #region 备份密码弹窗 */
@@ -62,7 +66,7 @@ interface PasswordSubmitResult {
 // 备份密码弹窗：官方 @CustomDialog + CustomDialogController（居中模态），替代原来的 Stack 浮层。
 // - 密码用 @Link 绑定设置页的 passwordInput：取消 / 返回键 / 离开页面时设置页能确定性地清空临时密码；
 // - 密码只在本轮调用里流转，不落盘、不打日志；
-// - 背景交给官方容器：API 26+ 由 systemMaterial 接管，老系统走系统默认模态背景。
+// - 官方容器使用原生超薄材质轻染色，不用实底盖住折射。
 @CustomDialog
 struct BackupPasswordDialog {
   controller: CustomDialogController
@@ -176,6 +180,98 @@ struct BackupPasswordDialog {
 }
 /* #endregion */
 
+/* #region 恢复确认弹窗 */
+// 恢复备份二次确认：把“完全重复（跳过）/ 同名但不同（默认不覆盖）”分开讲清楚，
+// 由用户显式选择是否把同名冲突条目作为副本恢复；默认永远不覆盖已有账号。
+@CustomDialog
+struct RestoreConfirmDialog {
+  controller: CustomDialogController
+  @Link newCount: number
+  @Link duplicateCount: number
+  @Link conflictCount: number
+  @Link includeConflicts: boolean
+  confirm: () => void = () => {
+  }
+  onCancel: () => void = () => {
+  }
+
+  private handleCancel(): void {
+    this.onCancel();
+    this.controller.close();
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text('恢复备份')
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+      Text('备份包含 ' + String(this.newCount + this.duplicateCount + this.conflictCount) + ' 个账号。')
+        .fontSize(13)
+        .fontColor($r('app.color.text_secondary'))
+        .textAlign(TextAlign.Center)
+      Text('可新增 ' + String(this.newCount) + ' 个；密钥和参数完全重复的 '
+        + String(this.duplicateCount) + ' 个将跳过。')
+        .fontSize(12)
+        .fontColor($r('app.color.text_tertiary'))
+        .textAlign(TextAlign.Center)
+      if (this.conflictCount > 0) {
+        Column({ space: 6 }) {
+          Row() {
+            Text('同名但密钥/参数不同：' + String(this.conflictCount) + ' 个')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.includeConflicts })
+              .onChange((value: boolean) => {
+                this.includeConflicts = value;
+              })
+          }
+          .width('100%')
+          Text(this.includeConflicts
+            ? '这些条目会作为新账号副本写入，已有账号不会被覆盖。'
+            : '默认不覆盖已有账号，这些条目将跳过。')
+            .fontSize(12)
+            .fontColor($r('app.color.text_tertiary'))
+            .width('100%')
+        }
+        .width('100%')
+        .padding(10)
+        .backgroundColor($r('app.color.input_bg'))
+        .borderRadius(10)
+      }
+      Row() {
+        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.handleCancel();
+          })
+        Divider()
+          .vertical(true)
+          .strokeWidth(0.5)
+          .height(20)
+          .color($r('app.color.text_tertiary'))
+          .opacity(0.35)
+          .hitTestBehavior(HitTestMode.None)
+        Button('恢复', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.accent'))
+          .onClick(() => {
+            this.confirm();
+            this.controller.close();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(20)
+  }
+}
+/* #endregion */
+
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
 const DESTINATION_NAME: string = 'SettingsContent';
 
@@ -204,11 +300,21 @@ struct Settings {
   // 临时备份密码：只存在于本次弹窗会话，取消 / 返回键 / 离开页面时一律清空。
   @State passwordInput: string = '';
   @State appLockEnabled: boolean = false;
+  @State appLockReady: boolean = false;
+  @State appLockSaving: boolean = false;
+  @State appLockFeedback: string = '正在读取应用锁状态…';
   // 禁止截屏：默认开启；设置页本身不拦截截图，方便反馈问题
   @State screenshotBlocked: boolean = true;
+  // 全局应用锁状态：锁定时本页先被 AppLockCover 遮蔽，同时清空待处理的备份文件/已解密账号/临时密码。
+  @StorageProp('appLockLocked') @Watch('onGlobalLockChanged') appLockLocked: boolean = true;
+  // 恢复确认弹窗展示的计划计数（只用于展示，真正写入前会重新加载并复算）。
+  @State restoreNewCount: number = 0;
+  @State restoreDuplicateCount: number = 0;
+  @State restoreConflictCount: number = 0;
+  @State restoreIncludeConflicts: boolean = false;
   // Fallback is checked against the manifest by tools/check_project.py.
-  @State appVersion: string = 'v0.5.6';
-  private appBuild: number = 1000056;
+  @State appVersion: string = 'v0.5.7';
+  private appBuild: number = 1000057;
   @State lastBackupText: string = '尚未备份';
   @State autoTimeOn: boolean = true;
   @State themeMode: string = THEME_MODE_SYSTEM;
@@ -226,6 +332,10 @@ struct Settings {
   private pendingRestored: StoredAccount[] = [];
   // 密码已通过校验、正在走后续流程（导出 / 二次确认）：此时关闭弹窗不能清掉待确认数据。
   private passwordAccepted: boolean = false;
+  // 会话代际：取消 / 锁定 / 离开页面都会推进；异步解密或确认回调返回时若代际已变，一律丢弃结果。
+  private passwordSessionToken: number = 0;
+  // 全局锁后台清理回调的注册 id（-1 表示未注册）。
+  private lockCleanupId: number = -1;
   // 备份密码弹窗控制器：导出 / 导入各一个。CustomDialog 的构造参数不支持动态更新，
   // 所以模式（标题与提交逻辑）必须固定在构造时，不能靠一个控制器切换。
   // 注意：builder 必须直接写在 new CustomDialogController({...}) 里。
@@ -243,9 +353,9 @@ struct Settings {
       }
     }),
     alignment: DialogAlignment.Center,
-    width: '86%',
+    width: dialogWidth(),
     maskColor: '#66000000',
-    autoCancel: true,
+    autoCancel: false,
     // 返回键 / 点遮罩 / Esc 关闭时：清空临时密码与待处理数据。
     // 已通过校验的关闭（提交成功）不能清，否则待确认的恢复数据会丢，二次确认弹不出来。
     cancel: () => {
@@ -254,15 +364,13 @@ struct Settings {
       }
       this.wipePasswordSession();
     },
-    // 只有解密成功才会留下待恢复数据：等密码弹窗完全消失再弹二次确认，避免两个弹窗叠在一起。
+    // 只有解密成功才会留下待恢复数据：等密码弹窗完全消失再检查冲突并弹二次确认，避免两个弹窗叠在一起。
     onDidDisappear: () => {
       this.passwordAccepted = false;
-      if (this.pendingRestored.length > 0) {
-        this.showRestoreConfirm(this.pendingRestored.length);
-      }
+      this.prepareRestoreConfirm();
     },
     // API 26+ 官方沉浸式材质；老系统 / 不支持材质的设备返回 undefined，退化为系统普通模态弹窗。
-    systemMaterial: this.passwordDialogMaterial()
+    systemMaterial: dialogMaterial()
   });
   private importDialog: CustomDialogController = new CustomDialogController({
     builder: BackupPasswordDialog({
@@ -276,9 +384,9 @@ struct Settings {
       }
     }),
     alignment: DialogAlignment.Center,
-    width: '86%',
+    width: dialogWidth(),
     maskColor: '#66000000',
-    autoCancel: true,
+    autoCancel: false,
     cancel: () => {
       if (this.passwordAccepted) {
         return;
@@ -287,17 +395,46 @@ struct Settings {
     },
     onDidDisappear: () => {
       this.passwordAccepted = false;
-      if (this.pendingRestored.length > 0) {
-        this.showRestoreConfirm(this.pendingRestored.length);
-      }
+      this.prepareRestoreConfirm();
     },
-    systemMaterial: this.passwordDialogMaterial()
+    systemMaterial: dialogMaterial()
+  });
+  // 恢复确认弹窗：计数与「是否恢复同名冲突」都通过 @Link 绑定页面状态，避免 CustomDialog 构造参数快照过期。
+  private restoreDialog: CustomDialogController = new CustomDialogController({
+    builder: RestoreConfirmDialog({
+      newCount: this.restoreNewCount,
+      duplicateCount: this.restoreDuplicateCount,
+      conflictCount: this.restoreConflictCount,
+      includeConflicts: this.restoreIncludeConflicts,
+      confirm: () => {
+        this.confirmRestore();
+      },
+      onCancel: () => {
+        this.clearRestoreSession();
+      }
+    }),
+    alignment: DialogAlignment.Center,
+    width: dialogWidth(),
+    maskColor: '#66000000',
+    autoCancel: false,
+    cancel: () => {
+      this.clearRestoreSession();
+    },
+    systemMaterial: dialogMaterial()
   });
   /* #endregion */
 
   /* #region 初始化与基础工具 */
   aboutToAppear(): void {
     this.applyTitleBlur();
+    // 注册全局锁后台清理：即便设置页不在前台（例如压着导入页），后台时也要清掉待处理备份数据。
+    try {
+      this.lockCleanupId = AppLockGate.get().registerCleanup(() => {
+        this.handleLockedCleanup();
+      });
+    } catch (err) {
+      this.lockCleanupId = -1;
+    }
     try {
       const info: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
@@ -309,6 +446,7 @@ struct Settings {
     } catch (err) {
       hilog.warn(0x0000, 'tauthh', 'current bundle version unavailable');
     }
+    this.loadAppLockSetting();
     this.loadSettings();
   }
 
@@ -357,18 +495,19 @@ struct Settings {
   }
 
   aboutToDisappear(): void {
+    if (this.lockCleanupId >= 0) {
+      try {
+        AppLockGate.get().unregisterCleanup(this.lockCleanupId);
+      } catch (err) {
+        // 门控未安装时忽略；页面销毁不依赖注销结果。
+      }
+      this.lockCleanupId = -1;
+    }
     // 官方弹窗不会随页面自动关闭：离开页面时手动收起，并清空临时密码与待处理数据。
-    try {
-      this.exportDialog.close();
-    } catch (err) {
-      // 未打开时关闭无副作用；异常不影响页面销毁。
-    }
-    try {
-      this.importDialog.close();
-    } catch (err) {
-      // 同上。
-    }
-    this.wipePasswordSession();
+    this.closeBackupDialogs();
+    // 离开即作废所有在途会话：异步回调回来不得再写入或弹窗。
+    this.invalidatePasswordSession();
+    this.resetRestorePlan();
   }
 
   private pad2(value: number): string {
@@ -384,6 +523,17 @@ struct Settings {
       + ' ' + this.pad2(date.getHours()) + ':' + this.pad2(date.getMinutes());
   }
 
+  // 安全开关不能依赖其他设置初始化成功。
+  private async loadAppLockSetting(): Promise<void> {
+    try {
+      this.appLockEnabled = await isAppLockEnabled(this.appContext());
+      this.appLockReady = true;
+      this.appLockFeedback = '';
+    } catch (err) {
+      this.appLockFeedback = '无法读取应用锁状态，请重新打开设置';
+    }
+  }
+
   // 读取全部设置；单项失败时用安全默认值，不影响其它项展示。
   private async loadSettings(): Promise<void> {
     this.autoTimeOn = isAutoTimeEnabled();
@@ -391,11 +541,6 @@ struct Settings {
       this.themeMode = await getThemeMode(this.appContext());
     } catch (err) {
       this.themeMode = THEME_MODE_SYSTEM;
-    }
-    try {
-      this.appLockEnabled = await isAppLockEnabled(this.appContext());
-    } catch (err) {
-      this.appLockEnabled = false;
     }
     try {
       this.screenshotBlocked = await isScreenshotBlocked(this.appContext());
@@ -421,6 +566,60 @@ struct Settings {
   /* #endregion */
 
   /* #region 安全与工具 */
+  // 作废当前密码/恢复会话：推进代际 + 清空临时密码与待处理数据。
+  // 之后任何已发出的解密/确认回调回来时都会因代际不一致被丢弃，不会覆盖新操作。
+  private invalidatePasswordSession(): void {
+    this.passwordSessionToken = this.passwordSessionToken + 1;
+    this.wipePasswordSession();
+  }
+
+  private closeBackupDialogs(): void {
+    try {
+      this.exportDialog.close();
+    } catch (err) {
+      // 未打开时关闭无副作用。
+    }
+    try {
+      this.importDialog.close();
+    } catch (err) {
+      // 同上。
+    }
+    try {
+      this.restoreDialog.close();
+    } catch (err) {
+      // 同上。
+    }
+  }
+
+  private resetRestorePlan(): void {
+    this.restoreNewCount = 0;
+    this.restoreDuplicateCount = 0;
+    this.restoreConflictCount = 0;
+    this.restoreIncludeConflicts = false;
+  }
+
+  // 取消恢复确认：清空待恢复数据并重置计数。
+  private clearRestoreSession(): void {
+    this.invalidatePasswordSession();
+    this.resetRestorePlan();
+  }
+
+  // 全局锁生效 / 后台清理：先遮蔽（由 AppLockCover 负责）再清掉本页所有敏感待处理数据与弹窗。
+  private handleLockedCleanup(): void {
+    this.passwordSessionToken = this.passwordSessionToken + 1;
+    this.wipePasswordSession();
+    this.closeBackupDialogs();
+    this.resetRestorePlan();
+    this.backupOperation = BackupOperation.Idle;
+    this.statusText = '';
+  }
+
+  private onGlobalLockChanged(): void {
+    if (this.appLockLocked) {
+      this.handleLockedCleanup();
+    }
+  }
+
   // 禁止截屏开关。
   // 开启前二次确认；取消时把开关状态回滚，避免 UI 与 preferences 不一致。
   private toggleScreenshot(isOn: boolean): void {
@@ -462,32 +661,73 @@ struct Settings {
   }
 
   // 应用锁：开启前先确认设备有可用认证方式并完成一次验证。
+  // 任一步失败都必须回滚到操作前的值（尤其是“关锁”失败时不能把开关留在关闭态）。
   private async toggleAppLock(enabled: boolean): Promise<void> {
+    if (!this.appLockReady || this.appLockSaving || this.closing || enabled === this.appLockEnabled) {
+      return;
+    }
+    const previous: boolean = this.appLockEnabled;
+    this.appLockSaving = true;
+    this.appLockFeedback = enabled ? '正在验证，尚未开启…' : '正在关闭…';
+    let writeStarted: boolean = false;
     try {
       if (enabled) {
-        if (!isUserAuthAvailable()) {
-          this.appLockEnabled = false;
-          this.statusText = '当前设备未设置指纹/人脸/锁屏密码，无法开启应用锁';
+        const authFlowToken: number = this.beginSystemFlow('开启 TauthH 应用锁');
+        let outcome: AppAuthOutcome = { ok: false, feedback: '无法打开系统验证' };
+        try {
+          outcome = await authenticateWithFeedback('开启 TauthH 应用锁');
+        } finally {
+          this.endSystemFlow(authFlowToken);
+        }
+        if (!outcome.ok || this.closing) {
+          this.appLockFeedback = this.closing ? '未开启应用锁' : outcome.feedback + '；应用锁未开启';
           return;
         }
-        const ok: boolean = await authenticate('开启 TauthH 应用锁');
-        if (!ok) {
-          this.appLockEnabled = false;
-          this.statusText = '验证未通过，应用锁未开启';
-          return;
+        this.appLockFeedback = '正在保存应用锁设置…';
+      }
+      writeStarted = true;
+      await setAppLockEnabled(this.appContext(), enabled);
+      AppLockGate.get().applySavedSetting(enabled);
+      this.appLockEnabled = enabled;
+      this.appLockFeedback = enabled ? '应用锁已开启' : '应用锁已关闭';
+    } catch (err) {
+      this.appLockFeedback = '设置应用锁失败，请重试';
+      if (writeStarted) {
+        try {
+          await setAppLockEnabled(this.appContext(), previous);
+        } catch (rollbackErr) {
+          this.appLockReady = false;
+          this.appLockFeedback = '无法确认应用锁的保存状态，请重新打开应用';
+          AppLockGate.get().onSettingWriteUncertain();
         }
       }
-      await setAppLockEnabled(this.appContext(), enabled);
-      this.appLockEnabled = enabled;
-      this.statusText = enabled ? '应用锁已开启（下次启动生效）' : '应用锁已关闭';
-    } catch (err) {
-      this.appLockEnabled = false;
-      this.statusText = '设置应用锁失败，请重试';
+    } finally {
+      this.appLockSaving = false;
     }
   }
 
   private appContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  // 系统选择器/扫码等外部 UI 流程：登记后回到前台不在其回调里重复认证。
+  private beginSystemFlow(reason: string): number {
+    try {
+      return AppLockGate.get().beginSystemFlow(reason);
+    } catch (err) {
+      return -1;
+    }
+  }
+
+  private endSystemFlow(token: number): void {
+    if (token < 0) {
+      return;
+    }
+    try {
+      AppLockGate.get().endSystemFlow(token);
+    } catch (err) {
+      // 系统流程登记失败不影响主流程。
+    }
   }
 
   // 用 RFC 6238 官方向量自检 HMAC/TOTP 链路（当前未在 UI 暴露，保留给调试）。
@@ -532,9 +772,6 @@ struct Settings {
   }
 
   // 密码弹窗材质：API 26+ 返回官方沉浸式材质；老系统 / 不支持材质的设备返回 undefined。
-  private passwordDialogMaterial(): SystemUiMaterial | undefined {
-    return dialogMaterial();
-  }
 
   // 清空本次密码会话：临时密码 + 待处理的备份文件与已解密账号。
   // 取消、返回键 / 遮罩、离开页面都会走这里；解密成功后的正常流程不调用，保留待确认数据。
@@ -574,9 +811,15 @@ struct Settings {
         const result = await saveBackupToDefaultDir(this.appContext(), data);
         savedPath = result.displayPath;
       } catch (dirErr) {
-        // 默认目录不可用时退回系统文件选择器，避免备份流程完全失败
+        // 默认目录不可用时退回系统文件选择器，避免备份流程完全失败。
+        // 文件选择器属于系统 UI：登记系统流程，返回前台时不在选择器回调里重复认证。
         hilog.error(0x0000, 'tauthh', 'default backup dir failed: %{public}s', (dirErr as Error).message);
-        await saveBackupFile(this.appContext(), data);
+        const flowToken: number = this.beginSystemFlow('选择备份保存位置');
+        try {
+          await saveBackupFile(this.appContext(), data);
+        } finally {
+          this.endSystemFlow(flowToken);
+        }
         savedPath = '你选择的位置';
       }
       await setLastBackupAt(this.appContext(), Date.now());
@@ -604,6 +847,7 @@ struct Settings {
     this.backupOperation = BackupOperation.ChooseRestoreFile;
     this.statusText = '';
     this.wipePasswordSession();
+    const flowToken: number = this.beginSystemFlow('选择备份文件');
     try {
       const bytes: Uint8Array = await pickBackupFile(this.appContext());
       this.pendingBackup = bytes;
@@ -614,6 +858,7 @@ struct Settings {
         this.statusText = '无法读取备份文件，请重试。';
       }
     } finally {
+      this.endSystemFlow(flowToken);
       this.backupOperation = BackupOperation.Idle;
     }
   }
@@ -626,10 +871,17 @@ struct Settings {
       return nothing;
     }
     const bytes: Uint8Array = this.pendingBackup;
+    const token: number = this.passwordSessionToken;
     this.backupOperation = BackupOperation.Decrypt;
     this.statusText = '正在解密备份…';
     try {
       const restored: StoredAccount[] = await decryptBackup(password, bytes);
+      // 解密期间用户取消 / 页面锁定 / 离开：结果整体作废，不写待恢复数据、不弹确认、
+      // 不覆盖用户随后发起的新操作。
+      if (token !== this.passwordSessionToken || this.closing || this.appLockLocked
+        || this.pendingBackup !== bytes) {
+        return { message: '', clearInput: true };
+      }
       if (restored.length === 0) {
         this.statusText = '备份中没有账号';
         this.pendingBackup = null;
@@ -637,12 +889,15 @@ struct Settings {
         const empty: PasswordSubmitResult = { message: '', clearInput: true };
         return empty;
       }
-      // 解密成功：保留 pendingBackup / pendingRestored，交给已有的二次确认弹窗。
+      // 解密成功：保留 pendingBackup / pendingRestored，交给冲突检查后的二次确认弹窗。
       this.pendingRestored = restored;
       this.passwordAccepted = true;
       const ok: PasswordSubmitResult = { message: '', clearInput: true };
       return ok;
     } catch (err) {
+      if (token !== this.passwordSessionToken) {
+        return { message: '', clearInput: true };
+      }
       this.statusText = '恢复失败，请重试';
       const failed: PasswordSubmitResult = {
         message: '密码错误或文件已损坏，请重试',
@@ -650,86 +905,119 @@ struct Settings {
       };
       return failed;
     } finally {
-      this.backupOperation = BackupOperation.Idle;
-      this.passwordInput = '';
+      if (token === this.passwordSessionToken) {
+        this.backupOperation = BackupOperation.Idle;
+        this.passwordInput = '';
+      }
     }
   }
 
-  // 恢复前确认：说明会跳过已存在账号，避免重复恢复产生重复条目。
-  private showRestoreConfirm(count: number): void {
-    showPopupAlert(this.getUIContext(), {
-      title: '恢复备份',
-      message: '备份包含 ' + count + ' 个账号。确认恢复到本机？已存在的账号会自动跳过。',
-      primaryButton: {
-        value: '取消',
-        action: () => {
-          this.pendingRestored = [];
-          this.pendingBackup = null;
-        }
-      },
-      secondaryButton: {
-        value: '恢复',
-        action: () => {
-          this.confirmRestore();
-        }
-      }
-    });
-  }
-
-  // 真正恢复：逐条 addAccount。
-  // - 同 issuer+account 已存在 → 跳过；
-  // - 同 id 已存在 → 生成新 id，避免覆盖本机其他账号；
-  // - 单条失败不影响其它账号。
-  private async confirmRestore(): Promise<void> {
+  // 解密完成、密码弹窗消失后：先重新加载本机账号并算出恢复计划，再弹确认。
+  // 确认框只展示计划；真正写入前 confirmRestore 会再次加载并复算，避免展示与写入之间本机数据变化。
+  private async prepareRestoreConfirm(): Promise<void> {
+    if (this.appLockLocked || this.closing) {
+      this.clearRestoreSession();
+      return;
+    }
     if (this.pendingRestored.length === 0) {
       return;
     }
-    const restored: StoredAccount[] = this.pendingRestored;
+    const sources: StoredAccount[] = this.pendingRestored;
+    const token: number = this.passwordSessionToken;
+    let existing: StoredAccount[];
+    try {
+      existing = await loadAllAccounts();
+    } catch (err) {
+      if (token !== this.passwordSessionToken || this.closing) {
+        return;
+      }
+      this.statusText = '无法读取现有账号，尚未写入任何账号。请重试。';
+      this.clearRestoreSession();
+      return;
+    }
+    if (token !== this.passwordSessionToken || this.appLockLocked || this.closing) {
+      return;
+    }
+    const plan: RestorePlan = planRestoreBackup(sources, existing, false);
+    this.restoreNewCount = plan.newCount;
+    this.restoreDuplicateCount = plan.duplicateCount;
+    this.restoreConflictCount = plan.conflictCount;
+    this.restoreIncludeConflicts = false;
+    if (plan.newCount === 0 && plan.conflictCount === 0) {
+      this.statusText = plan.duplicateCount > 0
+        ? '备份中的账号都已存在，无需恢复。'
+        : '备份中没有可恢复的账号。';
+      this.clearRestoreSession();
+      return;
+    }
+    this.restoreDialog.open();
+  }
+
+  // 真正恢复：写入前重新加载本机账号并复算计划（防止确认框展示后本机新增了账号）。
+  // - 完全重复（密钥+参数相同，无论名字）→ 始终跳过；
+  // - 同名但密钥/参数不同 → 默认跳过不覆盖；用户显式开启后作为新 id 副本写入；
+  // - 同 id 已存在 → allocateRestoreId 生成唯一新 id，绝不覆盖本机其它账号；
+  // - 单条失败不影响其它账号。
+  private async confirmRestore(): Promise<void> {
+    const sources: StoredAccount[] = this.pendingRestored;
+    if (sources.length === 0) {
+      return;
+    }
+    const includeConflicts: boolean = this.restoreIncludeConflicts;
+    const token: number = this.passwordSessionToken;
     this.backupOperation = BackupOperation.Restore;
     this.statusText = '正在恢复账号…';
     try {
       const existing: StoredAccount[] = await loadAllAccounts();
-      const existingIds: string[] = [];
-      const existingKeys: string[] = [];
-      for (let i = 0; i < existing.length; i++) {
-        existingIds.push(existing[i].record.id);
-        existingKeys.push(existing[i].record.issuer + '\u0000' + existing[i].record.account);
+      if (token !== this.passwordSessionToken || this.closing) {
+        return;
       }
+      const plan: RestorePlan = planRestoreBackup(sources, existing, includeConflicts);
+      const usedIds: string[] = [];
+      for (let i = 0; i < existing.length; i++) {
+        usedIds.push(existing[i].record.id);
+      }
+      const now: number = Date.now();
       let imported: number = 0;
+      let skippedDuplicates: number = 0;
+      let skippedConflicts: number = 0;
       let failed: number = 0;
-      let skipped: number = 0;
-      for (let i = 0; i < restored.length; i++) {
+      for (let i = 0; i < plan.items.length; i++) {
+        const item = plan.items[i];
+        if (item.decision === 'duplicate') {
+          skippedDuplicates = skippedDuplicates + 1;
+          continue;
+        }
+        if (item.decision === 'conflict' && !includeConflicts) {
+          skippedConflicts = skippedConflicts + 1;
+          continue;
+        }
+        // 恢复是多条写入：期间若被取消 / 全局锁生效 / 会话已过期，立即停止后续写入。
+        if (token !== this.passwordSessionToken || this.closing || this.appLockLocked) {
+          break;
+        }
         try {
-          const source: AccountRecord = restored[i].record;
-          const accountKey: string = source.issuer + '\u0000' + source.account;
-          if (existingKeys.indexOf(accountKey) >= 0) {
-            // 已存在同名账号（例如重复恢复同一份备份），跳过避免重复
-            skipped = skipped + 1;
-            continue;
-          }
-          let record: AccountRecord = source;
-          if (existingIds.indexOf(source.id) >= 0) {
-            const now: number = Date.now();
-            record = {
-              id: generateAccountId(now + i, Math.random()),
-              issuer: source.issuer,
-              account: source.account,
-              algorithm: source.algorithm,
-              digits: source.digits,
-              period: source.period,
-              type: source.type,
-              counter: source.counter,
-              sortOrder: now + i,
-              iconKey: source.iconKey,
-              createdAt: source.createdAt
-            };
-          }
+          const source: AccountRecord = item.source.record;
+          const newId: string = allocateRestoreId(usedIds, i, now, Math.random());
+          const record: AccountRecord = {
+            id: newId,
+            issuer: source.issuer,
+            account: source.account,
+            algorithm: source.algorithm,
+            digits: source.digits,
+            period: source.period,
+            type: source.type,
+            counter: source.counter,
+            sortOrder: now + i,
+            iconKey: source.iconKey,
+            createdAt: source.createdAt
+          };
           const stored: StoredAccount = {
             record: record,
-            secret: restored[i].secret
+            secret: item.source.secret
           };
           await addAccount(stored);
-          existingKeys.push(accountKey);
+          usedIds.push(newId);
           imported = imported + 1;
         } catch (err) {
           // 单个账号失败不影响其它账号恢复
@@ -737,20 +1025,31 @@ struct Settings {
         }
       }
       let suffix: string = '';
-      if (skipped > 0) {
-        suffix = suffix + '，跳过 ' + skipped + ' 个已存在';
+      if (skippedDuplicates > 0) {
+        suffix = suffix + '，跳过 ' + skippedDuplicates + ' 个重复或无法恢复的条目';
+      }
+      if (skippedConflicts > 0) {
+        suffix = suffix + '，未覆盖 ' + skippedConflicts + ' 个同名账号';
       }
       if (failed > 0) {
         suffix = suffix + '，失败 ' + failed + ' 个';
       }
+      if (token !== this.passwordSessionToken || this.closing || this.appLockLocked) {
+        return;
+      }
       this.statusText = '已恢复 ' + imported + ' 个账号' + suffix;
       showPopupToast(this.getUIContext(), '已恢复 ' + imported + ' 个账号' + suffix);
     } catch (err) {
-      this.statusText = '恢复失败：' + (err as Error).message;
+      if (token === this.passwordSessionToken) {
+        this.statusText = '恢复失败：' + (err as Error).message;
+      }
     } finally {
-      this.backupOperation = BackupOperation.Idle;
-      this.pendingRestored = [];
-      this.pendingBackup = null;
+      if (token === this.passwordSessionToken) {
+        this.backupOperation = BackupOperation.Idle;
+        this.pendingRestored = [];
+        this.pendingBackup = null;
+        this.resetRestorePlan();
+      }
     }
   }
 
@@ -873,28 +1172,51 @@ struct Settings {
       })
   }
 
+  private themeColorMode(mode: string): ConfigurationConstant.ColorMode {
+    if (mode === THEME_MODE_DARK) {
+      return ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    }
+    if (mode === THEME_MODE_LIGHT) {
+      return ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+    }
+    return ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+  }
+
+  private applyColorMode(colorMode: ConfigurationConstant.ColorMode): void {
+    this.appContext().getApplicationContext().setColorMode(colorMode);
+    this.appContext().eventHub.emit('tauthhThemeModeChanged', colorMode);
+  }
+
   // 切换主题：先落盘，再通过官方 ApplicationContext.setColorMode 立即生效（不需要重启）。
+  // 任一步失败都回滚到原主题（UI + 持久化 + 系统颜色模式），不允许出现“界面显示新主题、实际没保存”的状态。
   private async selectTheme(mode: string): Promise<void> {
     const normalized: string = normalizeThemeMode(mode);
     if (normalized === this.themeMode) {
       return;
     }
+    const previous: string = this.themeMode;
     this.themeMode = normalized;
     try {
       await setThemeMode(this.appContext(), normalized);
     } catch (err) {
+      this.themeMode = previous;
       this.statusText = '保存主题设置失败，请重试';
-    }
-    let colorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
-    if (normalized === THEME_MODE_DARK) {
-      colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    } else if (normalized === THEME_MODE_LIGHT) {
-      colorMode = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+      return;
     }
     try {
-      this.appContext().getApplicationContext().setColorMode(colorMode);
-      this.appContext().eventHub.emit('tauthhThemeModeChanged', colorMode);
+      this.applyColorMode(this.themeColorMode(normalized));
     } catch (err) {
+      this.themeMode = previous;
+      try {
+        await setThemeMode(this.appContext(), previous);
+      } catch (rollbackErr) {
+        // 回滚持久化失败时保持 UI 为原值，避免继续显示未生效的主题。
+      }
+      try {
+        this.applyColorMode(this.themeColorMode(previous));
+      } catch (rollbackErr) {
+        // 回滚应用颜色失败时至少 UI 已回到原值。
+      }
       this.statusText = '切换主题失败，请重试';
     }
   }
@@ -931,7 +1253,8 @@ struct Settings {
         Text('应用锁')
           .fontSize(15)
           .fontColor($r('app.color.text_primary'))
-        Text('打开应用或回到前台时验证指纹 / 人脸 / 锁屏密码。')
+        Text(this.appLockFeedback.length > 0 ? this.appLockFeedback :
+          '打开应用或回到前台时验证指纹 / 人脸 / 锁屏密码。')
           .fontSize(12)
           .fontColor($r('app.color.text_tertiary'))
           .maxLines(2)
@@ -939,6 +1262,7 @@ struct Settings {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.appLockEnabled })
+        .enabled(this.appLockReady && !this.appLockSaving)
         .onChange((value: boolean) => {
           this.toggleAppLock(value);
         })
@@ -1067,12 +1391,16 @@ struct Settings {
             .backgroundColor($r('app.color.card_bg'))
             .borderRadius(16)
 
-            // 关于：版本与运行信息
+            // 关于：版本、隐私政策与运行信息
             this.sectionLabel('关于')
             Column() {
               this.staticRow('版本号', this.appVersion)
               this.staticRow('技术栈', 'ArkTS · ArkUI')
               this.staticRow('数据与网络', '仅本机不联网')
+              Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
+              this.actionRow('隐私政策', false, () => {
+                this.getUIContext().getRouter().pushUrl({ url: 'pages/Privacy' });
+              })
             }
             .width('100%')
             .backgroundColor($r('app.color.card_bg'))
@@ -1101,20 +1429,27 @@ struct Settings {
   }
 
   build() {
-    Column() {
-      // 根 Navigation 不设标题 + 隐藏返回键；可见标题由 NavDestination 承载。
-      Navigation(this.pathStack) {
-        Column()
-          .width('100%')
-          .height('100%')
+    // 全局应用锁遮蔽必须覆盖整页（含弹窗之后的页面内容）：盖在导航之上、不透明、阻断点击。
+    Stack() {
+      Column() {
+        // 根 Navigation 不设标题 + 隐藏返回键；可见标题由 NavDestination 承载。
+        Navigation(this.pathStack) {
+          Column()
+            .width('100%')
+            .height('100%')
+        }
+        .navDestination(this.destinationBuilder)
+        .hideBackButton(true)
+        .hideToolBar(true)
+        .mode(NavigationMode.Stack)
+        .ignoreLayoutSafeArea()
+        .width('100%')
+        .height('100%')
       }
-      .navDestination(this.destinationBuilder)
-      .hideBackButton(true)
-      .hideToolBar(true)
-      .mode(NavigationMode.Stack)
-      .ignoreLayoutSafeArea()
       .width('100%')
       .height('100%')
+      .backgroundColor($r('app.color.page_bg'))
+      AppLockCover()
     }
     .width('100%')
     .height('100%')

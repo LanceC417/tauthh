@@ -1,0 +1,45 @@
+/**
+ * TauthH 未签名构建模板（不含任何签名配置）。
+ *
+ * 用法（全新 clone 或没有本机签名配置时）：
+ *   cp app/build-profile.example.json5 app/build-profile.json5
+ *
+ * - 本文件只描述产品/模块/构建模式，不含 storePassword、keyAlias、证书等任何签名信息。
+ * - 需要真机安装时，请用 DevEco Studio 的自动/手动签名生成本地 app/build-profile.json5；
+ *   该文件已被 .gitignore 忽略，禁止提交或分享。
+ * - scripts/build-unsigned-ascii.sh 会在临时目录中用本文件生成 build-profile.json5 做未签名构建。
+ */
+{
+  "app": {
+    "products": [
+      {
+        "name": "default",
+        "compatibleSdkVersion": "6.0.0(20)",
+        "targetSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

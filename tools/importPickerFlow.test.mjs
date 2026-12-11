@@ -22,7 +22,9 @@ function context(picker, reader = async () => []) {
   const Coordinator = new Function(...keys, program + '; return Coordinator;')(...keys.map((key) => dependencies[key]));
   return Object.assign(new Coordinator(), {
     busy: false, errorText: '', panel: 'sources', plan: null, skippedItems: [],
-    getUIContext: () => ({ getHostContext: () => ({}) })
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+    // 文件选择器入口现在登记系统流程（避免回调里重复认证），测试用无副作用 stub。
+    beginSystemFlow: () => 1, endSystemFlow: () => {}
   });
 }
 

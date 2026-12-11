@@ -37,3 +37,6 @@ app/entry/.preview/
 __pycache__/
 *.pyc
 *.class
+
+# Locally built signed and unsigned delivery artifacts
+/dist/

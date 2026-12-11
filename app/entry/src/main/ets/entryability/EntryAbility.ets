@@ -1,9 +1,10 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, window } from '@kit.ArkUI';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager, deviceInfo, screenLock } from '@kit.BasicServicesKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { getThemeMode, THEME_MODE_DARK, THEME_MODE_LIGHT } from '../lib/settings';
+import { AppLockGate } from '../lib/appLockGate';
 import {
   LAUNCHER_SCAN_ACTIVE, LAUNCHER_SCAN_HANDLING, LAUNCHER_SCAN_PARAM, LAUNCHER_SCAN_REQUEST, LAUNCHER_SCAN_VALUE, LAUNCHER_WINDOW_READY
 } from '../lib/launcherScan';
@@ -13,7 +14,19 @@ const THEME_MODE_CHANGED_EVENT: string = 'tauthhThemeModeChanged';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
+  private stage: window.WindowStage | null = null;
+  private readonly onStageEvent = (event: window.WindowStageEventType): void => {
+    if (this.destroyed) return;
+    if (event === window.WindowStageEventType.INACTIVE || event === window.WindowStageEventType.PAUSED ||
+      event === window.WindowStageEventType.HIDDEN) {
+      AppLockGate.get().onWindowUnavailable();
+    }
+  };
   private contentReady: boolean = false;
+  private screenEvents: commonEventManager.CommonEventSubscriber | null = null;
+  private destroyed: boolean = false;
+  private screenLocked: boolean = false;
+  private screenEventGeneration: number = 0;
   private foreground: boolean = false;
   private requestedColorMode: ConfigurationConstant.ColorMode = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   private readonly onThemeModeChanged = (mode: ConfigurationConstant.ColorMode): void => {
@@ -44,9 +57,18 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('safeLeft', 0);
     AppStorage.setOrCreate('safeRight', 0);
     AppStorage.setOrCreate('appWindowHeightPx', 0);
+    AppStorage.setOrCreate('appWindowWidthPx', 0);
     AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
     AppStorage.setOrCreate(LAUNCHER_SCAN_HANDLING, false);
     AppStorage.setOrCreate(LAUNCHER_WINDOW_READY, false);
+    // 应用锁首帧即锁定：先同步三态，再异步读取设置；install 完成前页面已经处于遮蔽状态。
+    AppStorage.setOrCreate<boolean>('appLockLocked', true);
+    AppStorage.setOrCreate<string>('appLockPhase', 'locked');
+    AppStorage.setOrCreate<boolean>('appLockAuthInFlight', false);
+    AppLockGate.get().install(this.context).catch((error: BusinessError) => {
+      hilog.warn(DOMAIN, 'testTag', 'install app lock failed: %{public}s', JSON.stringify(error));
+    });
+    this.watchScreenLock();
     this.receiveLauncherWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
   }
@@ -85,9 +107,60 @@ export default class EntryAbility extends UIAbility {
 
   private updateWindowReady(): void {
     AppStorage.setOrCreate(LAUNCHER_WINDOW_READY, this.contentReady && this.foreground);
+    AppLockGate.get().setAuthenticationSurfaceReady(this.contentReady && !this.screenLocked);
+  }
+
+  private watchScreenLock(): void {
+    commonEventManager.createSubscriber({ events: [
+      commonEventManager.Support.COMMON_EVENT_SCREEN_OFF,
+      commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED,
+      commonEventManager.Support.COMMON_EVENT_SCREEN_UNLOCKED,
+      commonEventManager.Support.COMMON_EVENT_SCREEN_ON
+    ] }).then((subscriber: commonEventManager.CommonEventSubscriber): void => {
+      if (this.destroyed) return;
+      this.screenEvents = subscriber;
+      commonEventManager.subscribe(subscriber, (error: BusinessError, data: commonEventManager.CommonEventData): void => {
+        if (this.destroyed || error?.code || !data) return;
+        const generation: number = ++this.screenEventGeneration;
+        if (data.event === commonEventManager.Support.COMMON_EVENT_SCREEN_OFF ||
+          data.event === commonEventManager.Support.COMMON_EVENT_SCREEN_LOCKED) {
+          this.screenLocked = true;
+          this.updateWindowReady();
+          AppLockGate.get().onSecurityBoundary();
+        } else if (data.event === commonEventManager.Support.COMMON_EVENT_SCREEN_UNLOCKED) {
+          // 某些系统可能只派发解锁事件；不能依赖先收到锁屏事件。
+          AppLockGate.get().onSecurityBoundary();
+          this.finishScreenUnlock();
+        } else {
+          // 屏幕重新点亮也是边界，补足丢失/延迟的 SCREEN_OFF。
+          this.screenLocked = true;
+          this.updateWindowReady();
+          AppLockGate.get().onSecurityBoundary();
+          screenLock.isScreenLocked().then((locked: boolean): void => {
+            if (!locked && generation === this.screenEventGeneration && !this.destroyed) this.finishScreenUnlock();
+          }).catch((): void => {});
+        }
+      });
+    }).catch((error: BusinessError): void => {
+      hilog.warn(DOMAIN, 'testTag', 'subscribe screen events failed: %{public}d', error.code);
+    });
+  }
+
+  private finishScreenUnlock(): void {
+    if (!this.screenLocked) return;
+    this.screenLocked = false;
+    this.updateWindowReady();
+    if (this.foreground) AppLockGate.get().onForeground('解锁屏幕后验证');
   }
 
   onDestroy(): void {
+    this.destroyed = true;
+    AppLockGate.get().onBackground();
+    AppLockGate.get().onSecurityBoundary();
+    if (this.screenEvents !== null) {
+      commonEventManager.unsubscribe(this.screenEvents);
+      this.screenEvents = null;
+    }
     try {
       this.context.eventHub.off(THEME_MODE_CHANGED_EVENT, this.onThemeModeChanged);
     } catch (error) {
@@ -99,6 +172,12 @@ export default class EntryAbility extends UIAbility {
   /** 窗口创建：先配置全屏/系统栏/安全区，再加载首页。 */
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
+    this.stage = windowStage;
+    try {
+      windowStage.on('windowStageEvent', this.onStageEvent);
+    } catch (error) {
+      hilog.warn(DOMAIN, 'testTag', 'window stage event subscription failed');
+    }
 
     let mainWindow: window.Window | null = null;
     try {
@@ -164,9 +243,12 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(DOMAIN, 'testTag', 'avoidAreaChange failed: %{public}s', JSON.stringify(error));
     }
     try {
-      AppStorage.setOrCreate('appWindowHeightPx', win.getWindowProperties().windowRect.height);
+      const bounds = win.getWindowProperties().windowRect;
+      AppStorage.setOrCreate('appWindowHeightPx', bounds.height);
+      AppStorage.setOrCreate('appWindowWidthPx', bounds.width);
       win.on('windowSizeChange', (size: window.Size) => {
         AppStorage.setOrCreate('appWindowHeightPx', size.height);
+        AppStorage.setOrCreate('appWindowWidthPx', size.width);
       });
     } catch (error) {
       hilog.warn(DOMAIN, 'testTag', 'windowSizeChange failed: %{public}s', JSON.stringify(error));
@@ -308,6 +390,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    try { this.stage?.off('windowStageEvent', this.onStageEvent); } catch (_) {}
+    this.stage = null;
+    AppLockGate.get().onWindowUnavailable();
     this.contentReady = false;
     this.updateWindowReady();
     AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
@@ -315,12 +400,15 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
     this.mainWindow = null;
     AppStorage.setOrCreate('appWindowHeightPx', 0);
+    AppStorage.setOrCreate('appWindowWidthPx', 0);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onForeground(): void {
     this.foreground = true;
     this.updateWindowReady();
+    // 应用锁：回到前台时先遮蔽，遮蔽页就绪后自动请求一次认证。
+    if (!this.screenLocked) AppLockGate.get().onForeground('回到前台');
     this.returnToHomeForScan();
     if (this.mainWindow !== null) {
       this.applySystemBarStyle(this.mainWindow);
@@ -331,6 +419,8 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     this.foreground = false;
     this.updateWindowReady();
+    // 应用锁：先同步执行页面登记的清理回调（停表、退出选择态），再置为锁定。
+    AppLockGate.get().onBackground();
     if (AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) !== true) {
       AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
     }

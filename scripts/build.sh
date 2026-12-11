@@ -4,13 +4,17 @@
 #   ./scripts/build.sh                # 默认 assembleHap
 #   ./scripts/build.sh clean          # 清理
 #   ./scripts/build.sh assembleHap --mode module -p product=default
+#
+# 构建结束后会列出 app/entry/build/default/outputs/default 下的 HAP，并区分：
+#   *-signed.hap   本机已完成签名的包，可安装到已配置签名的真机；
+#   *-unsigned.hap 未签名包，不能直接安装到真机。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEVECO_APP="${DEVECO_APP:-/Applications/DevEco-Studio.app}"
 
 if [ ! -d "$DEVECO_APP" ]; then
-  echo "未找到 DevEco Studio: $DEVECO_APP（可用 DEVECO_APP 环境变量指定）" >&2
+  echo "未找到 DevEco Studio: ${DEVECO_APP}（可用 DEVECO_APP 环境变量指定）" >&2
   exit 1
 fi
 
@@ -28,4 +32,34 @@ cd "$ROOT/app"
 if [ "$#" -eq 0 ]; then
   set -- assembleHap
 fi
-exec "$DEVECO_APP/Contents/tools/hvigor/bin/hvigorw" --no-daemon "$@"
+
+set +e
+"$DEVECO_APP/Contents/tools/hvigor/bin/hvigorw" --no-daemon "$@"
+STATUS=$?
+set -e
+if [ "$STATUS" -ne 0 ]; then
+  echo "" >&2
+  echo "构建失败：hvigorw 退出码 $STATUS" >&2
+  exit "$STATUS"
+fi
+
+OUT_DIR="$ROOT/app/entry/build/default/outputs/default"
+FOUND=0
+echo ""
+echo "构建产物（${OUT_DIR}）："
+for f in "$OUT_DIR"/*-signed.hap; do
+  [ -f "$f" ] || continue
+  FOUND=1
+  echo "  [本地签名] ${f#"$ROOT/"}"
+done
+for f in "$OUT_DIR"/*-unsigned.hap; do
+  [ -f "$f" ] || continue
+  FOUND=1
+  echo "  [未签名]   ${f#"$ROOT/"}"
+done
+if [ "$FOUND" -eq 1 ]; then
+  echo ""
+  echo "提示：*-unsigned.hap 未签名，不能直接安装到真机；真机安装请使用本地签名生成的 *-signed.hap。"
+else
+  echo "  未找到 .hap（若执行的是 clean 等不产出安装包的目标，这是正常现象）。"
+fi

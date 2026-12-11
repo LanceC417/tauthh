@@ -1,5 +1,6 @@
 {
   "color": [
+    { "name": "modal_glass_tint", "value": "#30FFFFFF" },
     {
       "name": "start_window_background",
       "value": "#F5F6F7"
@@ -74,11 +75,11 @@
     },
     {
       "name": "text_tertiary",
-      "value": "#8A8F98"
+      "value": "#5F6670"
     },
     {
       "name": "text_quaternary",
-      "value": "#AAAAAA"
+      "value": "#666D78"
     },
     {
       "name": "accent",
@@ -86,7 +87,7 @@
     },
     {
       "name": "danger",
-      "value": "#E84026"
+      "value": "#C63520"
     },
     {
       "name": "danger_bg",
@@ -106,7 +107,7 @@
     },
     {
       "name": "success",
-      "value": "#1FBF75"
+      "value": "#0F7A4A"
     },
     {
       "name": "info_bg",

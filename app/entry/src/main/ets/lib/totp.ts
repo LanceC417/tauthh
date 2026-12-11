@@ -2727,3 +2727,242 @@ export function detectImportFileFormat(text: string): string {
 }
 
 /* endregion 迁移导入：2FAS / Bitwarden / Ente */
+
+/* #region 恢复备份计划 */
+// ---------------------------------------------------------------------------
+// 恢复备份计划
+//
+// 恢复 = 把备份文件里的账号合并进本机，绝不覆盖已有账号：
+// 1. 完全重复：凭据 + 参数（type / secret 的 Base32 大写无 padding / algorithm /
+//    digits / period / counter）完全相同 → 始终跳过（duplicate），名字不同也跳过；
+// 2. 同名不同：issuer + account（trim 后）相同但凭据或参数不同 → conflict，
+//    默认跳过不覆盖；用户显式 includeConflicts=true 时作为新 id 副本写入；
+// 3. 其余 → new（可写入）。
+// 无效条目（缺 id/密钥/名称、字段非法、非 TOTP）归入 duplicate（跳过语义），
+// 保证无论 includeConflicts 如何都不会把非法条目写进存储。
+// 批内同样先按凭据判重、再按名称判冲突；先出现的条目优先。
+// 计数恒等式：newCount + duplicateCount + conflictCount === items.length，
+// writableCount = newCount + (includeConflicts ? conflictCount : 0)。
+// 页面在真正写入前必须重新加载本机账号并重新调用本函数复算，避免确认框展示后
+// 本机数据变化导致误判。
+// ---------------------------------------------------------------------------
+
+/** 恢复决策：new=可写入；duplicate=完全重复/无效，始终跳过；conflict=同名不同，默认跳过。 */
+export type RestoreDecision = 'new' | 'duplicate' | 'conflict';
+
+/** 单条恢复条目的判定结果。 */
+export interface RestoreItem {
+  /** 备份文件里的原条目（页面写回时使用其 record 与 secret）。 */
+  source: StoredAccount;
+  decision: RestoreDecision;
+  /** 中文可读文案（可直接展示给用户）。 */
+  reason: string;
+  /** 命中的已有账号（或批内更早条目）id；未命中为空字符串。 */
+  existingMatchId: string;
+}
+
+/** 恢复计划：计数恒等式 new+duplicate+conflict === items.length。 */
+export interface RestorePlan {
+  items: RestoreItem[];
+  newCount: number;
+  duplicateCount: number;
+  conflictCount: number;
+  /** 实际可写入条数：newCount + (includeConflicts ? conflictCount : 0)。 */
+  writableCount: number;
+}
+
+const RESTORE_NAME_SEPARATOR: string = '\u0000';
+const RESTORE_ID_MAX_ATTEMPTS: number = 1000;
+
+/** 完全重复判定键：凭据 + 参数，不含 issuer/account/id/createdAt/sortOrder/iconKey。 */
+function restoreCredentialKey(record: AccountRecord, secret: Uint8Array): string {
+  return record.type + '|' + base32Encode(secret) + '|' + record.algorithm + '|'
+    + String(record.digits) + '|' + String(record.period) + '|' + String(record.counter);
+}
+
+/** 同名判定键：issuer + account 去首尾空白后比较（大小写敏感）。 */
+function restoreNameKey(record: AccountRecord): string {
+  return record.issuer.trim() + RESTORE_NAME_SEPARATOR + record.account.trim();
+}
+
+/** 不可恢复条目的中文原因；可恢复返回空字符串。 */
+function restoreSkipReason(source: StoredAccount): string {
+  const record: AccountRecord = source.record;
+  try {
+    validateAccountRecord(record);
+  } catch (err) {
+    return '备份条目数据不完整或格式不支持，已跳过';
+  }
+  if (source.secret.length === 0) {
+    return '备份条目缺少密钥，已跳过';
+  }
+  if (record.type !== 'totp') {
+    return '暂不支持恢复 ' + record.type.toUpperCase() + ' 类型账号，已跳过';
+  }
+  return '';
+}
+
+/**
+ * 在本机已有账号里按 issuer+account（trim 后）找同名账号；excludeId 用于排除自身。
+ * 用于页面写入前二次确认是否同名冲突。
+ */
+export function findNameConflict(existing: StoredAccount[], issuer: string, account: string,
+  excludeId: string): StoredAccount | null {
+  const targetIssuer: string = issuer.trim();
+  const targetAccount: string = account.trim();
+  for (let i = 0; i < existing.length; i++) {
+    const record: AccountRecord = existing[i].record;
+    if (record.id === excludeId) {
+      continue;
+    }
+    if (record.issuer.trim() === targetIssuer && record.account.trim() === targetAccount) {
+      return existing[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * 计算恢复计划（纯函数，不读写存储）。
+ * existing 是"本机已有账号"，sources 是"备份文件里的账号"，二者都是当前时刻快照。
+ */
+export function planRestoreBackup(sources: StoredAccount[], existing: StoredAccount[],
+  includeConflicts: boolean): RestorePlan {
+  const existingCredentials: Map<string, StoredAccount> = new Map<string, StoredAccount>();
+  const existingNames: Map<string, StoredAccount> = new Map<string, StoredAccount>();
+  for (let i = 0; i < existing.length; i++) {
+    const existingItem: StoredAccount = existing[i];
+    const credentialKey: string = restoreCredentialKey(existingItem.record, existingItem.secret);
+    if (!existingCredentials.has(credentialKey)) {
+      existingCredentials.set(credentialKey, existingItem);
+    }
+    const nameKey: string = restoreNameKey(existingItem.record);
+    if (!existingNames.has(nameKey)) {
+      existingNames.set(nameKey, existingItem);
+    }
+  }
+
+  // 批内已出现过的条目：先看凭据（完全重复合并），再看名称（同名不同判冲突）。
+  const batchCredentials: Map<string, StoredAccount> = new Map<string, StoredAccount>();
+  const batchNames: Map<string, StoredAccount> = new Map<string, StoredAccount>();
+
+  const items: RestoreItem[] = [];
+  let newCount: number = 0;
+  let duplicateCount: number = 0;
+  let conflictCount: number = 0;
+
+  for (let i = 0; i < sources.length; i++) {
+    const source: StoredAccount = sources[i];
+    const skipReason: string = restoreSkipReason(source);
+    if (skipReason.length > 0) {
+      const skipped: RestoreItem = {
+        source: source,
+        decision: 'duplicate',
+        reason: skipReason,
+        existingMatchId: ''
+      };
+      items.push(skipped);
+      duplicateCount = duplicateCount + 1;
+      continue;
+    }
+    const credentialKey: string = restoreCredentialKey(source.record, source.secret);
+    const nameKey: string = restoreNameKey(source.record);
+
+    const existingDuplicate: StoredAccount | undefined = existingCredentials.get(credentialKey);
+    if (existingDuplicate !== undefined) {
+      const duplicate: RestoreItem = {
+        source: source,
+        decision: 'duplicate',
+        reason: '与本机已有账号的密钥和参数完全重复，已跳过',
+        existingMatchId: existingDuplicate.record.id
+      };
+      items.push(duplicate);
+      duplicateCount = duplicateCount + 1;
+      continue;
+    }
+    const existingConflict: StoredAccount | undefined = existingNames.get(nameKey);
+    if (existingConflict !== undefined) {
+      const conflict: RestoreItem = {
+        source: source,
+        decision: 'conflict',
+        reason: '本机已有同名账号但密钥或参数不同，默认不覆盖',
+        existingMatchId: existingConflict.record.id
+      };
+      items.push(conflict);
+      conflictCount = conflictCount + 1;
+      continue;
+    }
+    const batchDuplicate: StoredAccount | undefined = batchCredentials.get(credentialKey);
+    if (batchDuplicate !== undefined) {
+      const duplicate: RestoreItem = {
+        source: source,
+        decision: 'duplicate',
+        reason: '与备份内前一条账号的密钥和参数完全重复，已合并为一条',
+        existingMatchId: batchDuplicate.record.id
+      };
+      items.push(duplicate);
+      duplicateCount = duplicateCount + 1;
+      continue;
+    }
+    const batchConflict: StoredAccount | undefined = batchNames.get(nameKey);
+    if (batchConflict !== undefined) {
+      const conflict: RestoreItem = {
+        source: source,
+        decision: 'conflict',
+        reason: '备份内存在同名但密钥或参数不同的账号，默认不覆盖',
+        existingMatchId: batchConflict.record.id
+      };
+      items.push(conflict);
+      conflictCount = conflictCount + 1;
+      continue;
+    }
+
+    const fresh: RestoreItem = {
+      source: source,
+      decision: 'new',
+      reason: '',
+      existingMatchId: ''
+    };
+    items.push(fresh);
+    batchCredentials.set(credentialKey, source);
+    batchNames.set(nameKey, source);
+    newCount = newCount + 1;
+  }
+
+  const writableCount: number = newCount + (includeConflicts ? conflictCount : 0);
+  const plan: RestorePlan = {
+    items: items,
+    newCount: newCount,
+    duplicateCount: duplicateCount,
+    conflictCount: conflictCount,
+    writableCount: writableCount
+  };
+  return plan;
+}
+
+/** 由种子确定性派生下一轮的伪随机数（不调用 Math.random，保证可测）。 */
+function deriveRestoreSeed(seed: number, attempt: number): number {
+  const mixed: number = seed + attempt * 0.6180339887498949;
+  return mixed - Math.floor(mixed);
+}
+
+/**
+ * 为恢复条目分配一个不与 existingIds 冲突的新 id：
+ * 先复用 generateAccountId(now+index, random)；冲突时用确定性派生序列继续尝试。
+ * 同参数多次调用结果一致；绝不返回 existingIds 中已有的 id。
+ */
+export function allocateRestoreId(existingIds: string[], index: number, now: number,
+  random: number): string {
+  let candidate: string = generateAccountId(now + index, random);
+  let attempt: number = 0;
+  while (existingIds.indexOf(candidate) >= 0 && attempt < RESTORE_ID_MAX_ATTEMPTS) {
+    attempt = attempt + 1;
+    const derivedSeed: number = deriveRestoreSeed(random, attempt);
+    candidate = generateAccountId(now + index + attempt, derivedSeed);
+  }
+  if (existingIds.indexOf(candidate) >= 0) {
+    throw new Error('无法生成不冲突的账号 ID，请重试');
+  }
+  return candidate;
+}
+/* endregion 恢复备份计划 */

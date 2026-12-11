@@ -12,9 +12,16 @@ export async function saveBackupFile(context: common.UIAbilityContext, data: Uin
       const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
       const suffix: string = String(Date.now());
       options.newFileNames = ['TauthH-backup-' + suffix + '.ahbk'];
-      const uris: Array<string> = await documentPicker.save(options);
+      let uris: Array<string>;
+      try {
+        uris = await documentPicker.save(options);
+      } catch (_) {
+        // 用户取消另存为时可能以异常返回：统一抛“已取消保存”，
+        // 页面按取消处理（提示“已取消备份”），不得提示失败。
+        throw new Error('已取消保存') as Error;
+      }
       if (uris.length === 0) {
-        throw new Error('已取消保存');
+        throw new Error('已取消保存') as Error;
       }
       const uri: string = uris[0];
       const file: fs.File = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
@@ -39,9 +46,15 @@ export async function pickBackupFile(context: common.UIAbilityContext): Promise<
       const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
       options.maxSelectNumber = 1;
       options.fileSuffixFilters = ['.ahbk'];
-      const uris: Array<string> = await documentPicker.select(options);
+      let uris: Array<string>;
+      try {
+        uris = await documentPicker.select(options);
+      } catch (_) {
+        // 用户取消时部分系统版本会以异常返回：按“未选择备份文件”处理，页面静默取消。
+        throw new Error('未选择备份文件') as Error;
+      }
       if (uris.length === 0) {
-        throw new Error('未选择备份文件');
+        throw new Error('未选择备份文件') as Error;
       }
       const file: fs.File = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
       try {

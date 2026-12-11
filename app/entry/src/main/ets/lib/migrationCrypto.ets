@@ -167,8 +167,10 @@ export function isEnteDecryptSupported(): boolean {
 
 async function loadNativeEnte(): Promise<NativeEnteCrypto> {
   if (!nativeEntePromise) {
-    nativeEntePromise = import('libtauthh_ente.so').then((module) => {
-      return module.default as NativeEnteCrypto;
+    // ArkTS 禁止隐式 any：动态 import 的回调参数必须显式标注类型。
+    // 原生模块的 Index.d.ts 以命名导出 open，因此直接返回 module 本身（而非 module.default）。
+    nativeEntePromise = import('libtauthh_ente.so').then((module: NativeEnteCrypto) => {
+      return module;
     }).catch((_err: Error) => {
       nativeEntePromise = undefined;
       throw new Error('此设备无法加载 Ente 解密组件，请改用 Ente 的文本 (.txt) 导出');

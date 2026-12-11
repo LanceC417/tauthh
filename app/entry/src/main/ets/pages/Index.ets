@@ -30,11 +30,9 @@ import {
   secondsRemaining
 } from '../lib/totp';
 import { deviceHmac } from '../lib/hmac';
-import { LAUNCHER_SCAN_ACTIVE, LAUNCHER_SCAN_HANDLING, LauncherScanRoute } from '../lib/launcherScan';
+import { LAUNCHER_SCAN_ACTIVE, LauncherScanRoute, setLauncherScanHandling, takeLauncherScanRequest } from '../lib/launcherScan';
 import { loadAllAccounts, deleteAccount } from '../lib/storage';
-import { authenticate, isUserAuthAvailable } from '../lib/applock';
 import {
-  isAppLockEnabled,
   getLastBackupAt,
   isBackupPrompted,
   setBackupPrompted,
@@ -49,6 +47,8 @@ import { loadPinnedIds, savePinnedIds } from '../lib/homePins';
 import { togglePinnedId, removePinnedIds } from '../lib/homePinsCodec';
 import { HomeSurfaceModifier, showHomeAlert, showHomeToast } from '../lib/homeSurface';
 import { moreMenuOptions } from '../lib/popupMaterial';
+import { AppLockGate } from '../lib/appLockGate';
+import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 /* #region 常量与数据模型 */
@@ -561,9 +561,8 @@ struct Index {
   @State loading: boolean = true;
   @State openingAddAccount: boolean = false;
   @State errorText: string = '';
-  // 不构建也不读出验证码视图，直到本轮权限校验完成，防止冷启动或快捷入口闪现。
-  @State locked: boolean = true;
-  @State checkingAccess: boolean = true;
+  // 应用锁状态由 AppLockGate 统一维护：锁定时不构建验证码视图，由 AppLockCover 全屏遮蔽。
+  @StorageProp('appLockLocked') @Watch('onAppLockChanged') appLockLocked: boolean = true;
   @State timeWarning: boolean = false;
   @State accountCount: number = 0;
   @State screenshotBlocked: boolean = true;
@@ -578,9 +577,8 @@ struct Index {
   private timerId: number = -1;
   private refreshing: boolean = false;
   private activeReloads: number = 0;
-  private accessInProgress: boolean = false;
-  private lockRequiredOrUnknown: boolean = true;
-  private lastUnlockAt: number = 0;
+  private lockCleanupId: number = -1;
+  private homeLoaded: boolean = false;
   private windowObj: window.Window | null = null;
   private pageVisible: boolean = false;
   private viewMotionUntil: number = 0;
@@ -707,14 +705,49 @@ struct Index {
   /* #endregion */
 
   /* #region 生命周期与隐私 */
-  // 页面创建：启动 1 秒定时器和截屏监听；前台就绪后才校验应用锁。
+  // 页面创建：登记应用锁清理回调并监听截屏；定时器由解锁状态与页面可见性共同控制。
   aboutToAppear(): void {
     this.initScreenWidth();
     this.timeWarning = !isAutoTimeEnabled();
-    this.timerId = setInterval(() => {
-      this.tick();
-    }, 1000);
+    this.lockCleanupId = AppLockGate.get().registerCleanup(() => {
+      this.onAppBackgrounded();
+    });
     this.registerScreenshotGuard();
+    this.syncRefreshTimer();
+  }
+
+  // gate.onBackground() 在主线程同步调用：先停表、退出选择态，再清空内存中的账号/验证码视图。
+  // AppLockCover 会遮蔽画面，但清空展示数据可以保证后台快照与内存里不残留可识别的验证码。
+  private onAppBackgrounded(): void {
+    if (this.timerId >= 0) {
+      clearInterval(this.timerId);
+      this.timerId = -1;
+    }
+    if (this.selectionMode) {
+      this.exitSelection();
+    }
+    this.items = [];
+    this.sections = [];
+    this.records = [];
+    this.secrets = [];
+    this.codes = [];
+    this.lastCounters = [];
+    this.accountCount = 0;
+    this.errorText = '';
+    this.homeLoaded = false;
+  }
+
+  // 解锁且页面可见时才跑 1 秒定时器；锁定、后台、离开页面都停表。
+  private syncRefreshTimer(): void {
+    const shouldRun: boolean = !this.appLockLocked && this.pageVisible;
+    if (shouldRun && this.timerId < 0) {
+      this.timerId = setInterval(() => {
+        this.tick();
+      }, 1000);
+    } else if (!shouldRun && this.timerId >= 0) {
+      clearInterval(this.timerId);
+      this.timerId = -1;
+    }
   }
 
   // 监听系统截屏事件：仅在“禁止截屏”开启且页面可见时提示用户。
@@ -734,26 +767,37 @@ struct Index {
     }
   }
 
-  // 每次回到首页：重新读取账号/排序/截图设置，并处理应用锁超时重锁。
+  // 每次回到首页：重读截图设置与账号数据（新增/编辑/导入后立即反映）；普通导航不触发认证。
   onPageShow(): void {
     this.pageVisible = true;
     this.openingAddAccount = false;
     // 从编辑页返回时，确保任何残留的滑开状态先收起，避免卡片停留在偏移位置。
     this.closeSwipeActions();
     this.applyScreenshotSetting();
+    this.syncRefreshTimer();
+    if (!this.appLockLocked) {
+      // 每次回到首页都重读账号（新增/编辑/导入后要立即反映）；锁定时不加载，解锁由 @Watch 补。
+      this.homeLoaded = true;
+      this.reload();
+    }
     this.onLauncherWindowOrRequest();
   }
 
-  // 页面不可见后每秒 tick 不更新验证码，并退出选择模式。
+  // 页面不可见后停表并退出选择模式。
   onPageHide(): void {
     this.pageVisible = false;
+    this.syncRefreshTimer();
     if (this.selectionMode) {
       this.exitSelection();
     }
   }
 
-  // 页面销毁：清理定时器和截屏监听，防止泄漏。
+  // 页面销毁：注销应用锁回调，清理定时器和截屏监听，防止泄漏。
   aboutToDisappear(): void {
+    if (this.lockCleanupId >= 0) {
+      AppLockGate.get().unregisterCleanup(this.lockCleanupId);
+      this.lockCleanupId = -1;
+    }
     if (this.timerId >= 0) {
       clearInterval(this.timerId);
       this.timerId = -1;
@@ -804,78 +848,79 @@ struct Index {
     await setWindowPrivacy(this.appContext(), blocked);
   }
 
+  // 应用锁是唯一的前台门控：锁定时不加载账号、不消费扫码请求，由 AppLockCover 全屏遮蔽。
   private onLauncherWindowOrRequest(): void {
-    if (this.scanRequest || (!this.windowReady && this.lockRequiredOrUnknown)) {
-      this.locked = true;
+    if (this.appLockLocked) {
+      return;
     }
-    if (this.pageVisible && this.windowReady) {
-      this.authorizeHome(false);
+    this.ensureHomeLoaded();
+    if (this.windowReady && this.scanRequest) {
+      this.requestLauncherScan();
     }
   }
 
-  // 静态快捷方式参数是普通意图，绝不视为通过验证。返回、失败或不可用都丢弃请求。
-  private async authorizeHome(forcePrompt: boolean): Promise<void> {
-    if (this.accessInProgress || !this.pageVisible || !this.windowReady) {
+  // 解锁后补加载首页数据并处理等待中的扫码请求；再次锁定则停表、退出选择态。
+  private onAppLockChanged(): void {
+    this.syncRefreshTimer();
+    if (this.appLockLocked) {
+      if (this.selectionMode) {
+        this.exitSelection();
+      }
       return;
     }
-    this.accessInProgress = true;
-    this.checkingAccess = true;
-    const request: boolean = this.scanRequest;
-    if (request) {
-      AppStorage.setOrCreate(LAUNCHER_SCAN_HANDLING, true);
-      this.scanRequest = false;
+    if (!this.pageVisible) {
+      return;
     }
-    let allowed: boolean = false;
-    try {
-      const lockEnabled: boolean = await isAppLockEnabled(this.appContext());
-      this.lockRequiredOrUnknown = lockEnabled;
-      if (!this.pageVisible) {
-        return;
-      }
-      if (lockEnabled && (request || forcePrompt || Date.now() - this.lastUnlockAt >= 60000)) {
-        this.locked = true;
-        if (!isUserAuthAvailable()) {
-          return;
-        }
-        allowed = await authenticate('解锁 TauthH');
-        if (allowed) {
-          this.lastUnlockAt = Date.now();
-        }
-      } else {
-        allowed = true;
-      }
+    this.ensureHomeLoaded();
+    if (this.windowReady && this.scanRequest) {
+      this.requestLauncherScan();
+    }
+  }
 
-      if (!allowed || !this.pageVisible || !this.windowReady) {
-        return;
-      }
-      this.locked = false;
-      if (request) {
-        this.launchNativeScanPage();
-      } else {
-        this.reload();
-      }
-    } catch (err) {
-      // 偏好读取或认证状态不明确，不推送扫码页，也不显示验证码。
-      this.lockRequiredOrUnknown = true;
-      this.locked = true;
+  // 首页数据只在解锁后加载一次；再次回到前台不会重复全量读取。
+  private ensureHomeLoaded(): void {
+    if (this.homeLoaded) {
+      return;
+    }
+    this.homeLoaded = true;
+    this.reload();
+  }
+
+  // 扫码请求的异步入口：失败只记录日志，不影响页面状态。
+  private requestLauncherScan(): void {
+    this.handleLauncherScanRequest().catch((err: BusinessError) => {
+      hilog.warn(0x0000, 'tauthh', 'launcher scan unlock failed: %{public}s', JSON.stringify(err));
+    });
+  }
+
+  // 静态快捷方式扫码：只有未锁定或 requestUnlock 成功后才消费并下发；
+  // 取消/失败保持遮蔽，请求留在 AppStorage，等下次解锁再处理。
+  private async handleLauncherScanRequest(): Promise<void> {
+    if (!this.scanRequest || this.appLockLocked || !this.pageVisible || !this.windowReady) {
+      return;
+    }
+    this.ensureHomeLoaded();
+    let allowed: boolean = !AppLockGate.get().isLockedNow();
+    if (!allowed) {
+      allowed = await AppLockGate.get().requestUnlock('打开扫一扫');
+    }
+    if (!allowed || this.appLockLocked || !this.pageVisible || !this.windowReady) {
+      return;
+    }
+    if (!takeLauncherScanRequest()) {
+      return;
+    }
+    setLauncherScanHandling(true);
+    try {
+      this.launchNativeScanPage();
     } finally {
-      if (request) {
-        AppStorage.setOrCreate(LAUNCHER_SCAN_HANDLING, false);
-      }
-      this.accessInProgress = false;
-      this.checkingAccess = false;
-      if (!allowed) {
-        this.scanRequest = false;
-        this.locked = true;
-      } else if (this.scanRequest && this.pageVisible && this.windowReady) {
-        // 并发到达的新请求仍需经过自己的快捷入口认证，不能借用上一轮结果。
-        this.authorizeHome(false);
-      }
+      setLauncherScanHandling(false);
     }
   }
 
   private launchNativeScanPage(): void {
-    if (AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) === true || this.locked || !this.windowReady) {
+    if (AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) === true ||
+      AppLockGate.get().isLockedNow() || !this.windowReady) {
       return;
     }
     const params: LauncherScanRoute = { launcherScan: true };
@@ -892,9 +937,6 @@ struct Index {
     }
   }
 
-  private async unlock(): Promise<void> {
-    await this.authorizeHome(true);
-  }
   /* #endregion */
 
   /* #region 数据加载与验证码 */
@@ -904,6 +946,11 @@ struct Index {
     this.activeReloads++;
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
+      // 读取期间可能已进入后台/锁定：清理回调已清空展示数据，这里不能再把账号写回内存。
+      if (this.appLockLocked || !this.pageVisible) {
+        this.homeLoaded = false;
+        return;
+      }
       const records: AccountRecord[] = [];
       const secrets: Uint8Array[] = [];
       for (let i = 0; i < accounts.length; i++) {
@@ -914,6 +961,10 @@ struct Index {
       this.secrets = secrets;
       this.accountCount = records.length;
       await this.loadPinned();
+      if (this.appLockLocked || !this.pageVisible) {
+        this.homeLoaded = false;
+        return;
+      }
       const codes: string[] = [];
       const counters: number[] = [];
       for (let i = 0; i < records.length; i++) {
@@ -927,6 +978,8 @@ struct Index {
     } catch (err) {
       const error = err as BusinessError;
       this.errorText = '读取账号失败，请重试';
+      // 允许下次回到前台/解锁时重试，而不是永久停在空列表。
+      this.homeLoaded = false;
     } finally {
       this.activeReloads--;
     }
@@ -964,7 +1017,7 @@ struct Index {
 
   // 首次有账号且从未备份时提醒一次；用户选择“稍后”后不再反复弹。
   private async maybePromptBackup(): Promise<void> {
-    if (this.records.length === 0 || this.locked) {
+    if (this.records.length === 0 || this.appLockLocked || !this.pageVisible) {
       return;
     }
     try {
@@ -1004,7 +1057,7 @@ struct Index {
   private async tick(): Promise<void> {
     // 页面不可见时不做 OTP 刷新/分组重建，回到首页时由 onPageShow 的 reload 统一补算。
     if (this.refreshing || this.activeReloads > 0 || this.openingAddAccount ||
-      this.records.length === 0 || !this.pageVisible) {
+      this.records.length === 0 || !this.pageVisible || this.appLockLocked) {
       return;
     }
     await this.refreshCodes(false);
@@ -1042,6 +1095,10 @@ struct Index {
             updatedCodes.set(record.id, code);
           }
         }
+      }
+      // 计算期间可能已进入后台/锁定：清理回调已清空验证码，不能再用旧循环结果写回。
+      if (this.appLockLocked || !this.pageVisible) {
+        return;
       }
       this.codes = newCodes;
       this.lastCounters = newCounters;
@@ -1204,7 +1261,7 @@ struct Index {
 
   /* #region 选择模式 */
   private handleTap(item: AccountItem): void {
-    if (this.locked) {
+    if (this.appLockLocked) {
       return;
     }
     // 即时长按选中后，若原生端再派发同一触点的 click，不能撤销刚才的选中。
@@ -1221,7 +1278,7 @@ struct Index {
 
   // 长按：两个视图都进入选择模式；已经在选择模式时切换该项。
   private handleLongPress(item: AccountItem): void {
-    if (this.locked) {
+    if (this.appLockLocked) {
       return;
     }
     this.tapSuppressId = item.id;
@@ -1569,7 +1626,7 @@ struct Index {
 
   // 底部添加按钮只在正常浏览态出现；选择态、搜索态、锁屏态都不留它的空档。
   private isBottomAddVisible(): boolean {
-    return !this.locked && !this.selectionMode && !this.showSearch;
+    return !this.appLockLocked && !this.selectionMode && !this.showSearch;
   }
 
   private bottomSafeInset(): number {
@@ -1598,7 +1655,7 @@ struct Index {
   // 顶部提示条会占用列表起始位置；列表本身仍然铺满全屏，滚动内容从材质栏下方开始。
   private bannerHeight(): number {
     let height: number = 0;
-    if (this.timeWarning && !this.locked) {
+    if (this.timeWarning && !this.appLockLocked) {
       height = height + 44;
     }
     if (this.errorText.length > 0) {
@@ -2228,7 +2285,7 @@ struct Index {
   @Builder
   bannerOverlay() {
     Column() {
-      if (this.timeWarning && !this.locked) {
+      if (this.timeWarning && !this.appLockLocked) {
         this.timeWarningBanner()
       }
       if (this.errorText.length > 0) {
@@ -2245,36 +2302,13 @@ struct Index {
     .hitTestBehavior(HitTestMode.None)
   }
 
-  @Builder
-  lockView() {
-    Column({ space: 14 }) {
-      Text('TauthH')
-        .fontSize(26)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.text_primary'))
-      Text('已锁定')
-        .fontSize(14)
-        .fontColor($r('app.color.text_secondary'))
-      Button(this.checkingAccess ? '正在验证…' : '解锁')
-        .enabled(!this.checkingAccess)
-        .width(150)
-        .height(42)
-        .margin({ top: 8 })
-        .onClick(() => {
-          this.unlock();
-        })
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.pageLeft(), right: this.pageRight() })
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor($r('app.color.page_bg'))
-  }
   // 首页内容主体：铺满全屏，顶部/底部占位项让出系统栏，滚动时内容仍从底部浮动栏后面经过。
   @Builder
   homeViewport() {
     Stack({ alignContent: Alignment.Bottom }) {
-      if (this.loading) {
+      if (this.appLockLocked) {
+        Column().width('100%').height('100%').backgroundColor($r('app.color.page_bg'))
+      } else if (this.loading) {
         this.loadingView()
       } else if (this.accountCount === 0) {
         this.emptyState()
@@ -2286,7 +2320,7 @@ struct Index {
         this.gridView()
       }
 
-      if ((this.timeWarning && !this.locked) || this.errorText.length > 0) {
+      if (!this.appLockLocked && (this.timeWarning || this.errorText.length > 0)) {
         this.bannerOverlay()
       }
     }
@@ -2327,62 +2361,60 @@ struct Index {
   /* #region build */
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      if (this.locked) {
-        this.lockView()
-      } else {
-        Navigation() {
-          if (this.supportsFloatingTabBar()) {
-            // 底部「+」由官方 Tabs 浮动栏承载：内容从浮动栏后面滚过，系统沉浸材质才能真正作用到列表。
-            // 只有一个页签放首页内容，不产生第二个可见页签，也不额外接管手势（scrollable(false)）。
-            Stack({ alignContent: Alignment.BottomEnd }) {
-              Tabs({ barPosition: BarPosition.End, barModifier: this.bottomAddBarModifier() }) {
-                TabContent() {
-                  this.homeViewport()
-                }
-                .tabBar(this.bottomAddTab)
+      // 首页常驻渲染；应用锁由 AppLockCover 覆盖在上层，锁定时全屏不透明并阻断命中。
+      Navigation() {
+        if (this.supportsFloatingTabBar()) {
+          // 底部「+」由官方 Tabs 浮动栏承载：内容从浮动栏后面滚过，系统沉浸材质才能真正作用到列表。
+          // 只有一个页签放首页内容，不产生第二个可见页签，也不额外接管手势（scrollable(false)）。
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Tabs({ barPosition: BarPosition.End, barModifier: this.bottomAddBarModifier() }) {
+              TabContent() {
+                this.homeViewport()
               }
-              .width('100%')
-              .height('100%')
-              .barMode(BarMode.Fixed)
-              .barOverlap(this.isBottomAddVisible())
-              .barHeight(this.isBottomAddVisible() ? BOTTOM_ADD_BUTTON_SIZE : 0)
-              .barFloatingStyle(this.bottomBarStyle())
-              .onAreaChange((_oldValue: Area, newValue: Area) => {
-                const width: number = Number(newValue.width);
-                if (width > 0 && Math.abs(width - this.barHostWidthVp) > 0.5) {
-                  this.barHostWidthVp = width;
-                }
-              })
-              .scrollable(false)
-              if (this.isBottomAddVisible()) {
-                this.bottomAddButton(true)
-              }
+              .tabBar(this.bottomAddTab)
             }
             .width('100%')
             .height('100%')
-          } else {
-            // API 26 以下没有 Tabs 浮动栏：内容照常滚动，底部用一个同尺寸的单个 + 按钮兜底。
-            // 这是降级形态（与顶部相同的主题兜底色），不是官方沉浸宿主，不冒充材质效果。
-            Stack({ alignContent: Alignment.BottomEnd }) {
-              this.homeViewport()
-              if (this.isBottomAddVisible()) {
-                this.bottomAddButton(false)
+            .barMode(BarMode.Fixed)
+            .barOverlap(this.isBottomAddVisible())
+            .barHeight(this.isBottomAddVisible() ? BOTTOM_ADD_BUTTON_SIZE : 0)
+            .barFloatingStyle(this.bottomBarStyle())
+            .onAreaChange((_oldValue: Area, newValue: Area) => {
+              const width: number = Number(newValue.width);
+              if (width > 0 && Math.abs(width - this.barHostWidthVp) > 0.5) {
+                this.barHostWidthVp = width;
               }
+            })
+            .scrollable(false)
+            if (this.isBottomAddVisible()) {
+              this.bottomAddButton(true)
             }
-            .width('100%')
-            .height('100%')
           }
+          .width('100%')
+          .height('100%')
+        } else {
+          // API 26 以下没有 Tabs 浮动栏：内容照常滚动，底部用一个同尺寸的单个 + 按钮兜底。
+          // 这是降级形态（与顶部相同的主题兜底色），不是官方沉浸宿主，不冒充材质效果。
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            this.homeViewport()
+            if (this.isBottomAddVisible()) {
+              this.bottomAddButton(false)
+            }
+          }
+          .width('100%')
+          .height('100%')
         }
-        .title({ builder: this.topBar, height: this.titleBarHeight() }, this.titleOptions())
-        .titleMode(NavigationTitleMode.Mini)
-        .hideBackButton(true)
-        .hideToolBar(true)
-        .mode(NavigationMode.Stack)
-        .ignoreLayoutSafeArea()
-        .width('100%')
-        .height('100%')
-        .backgroundColor($r('app.color.page_bg'))
       }
+      .title({ builder: this.topBar, height: this.titleBarHeight() }, this.titleOptions())
+      .titleMode(NavigationTitleMode.Mini)
+      .hideBackButton(true)
+      .hideToolBar(true)
+      .mode(NavigationMode.Stack)
+      .ignoreLayoutSafeArea()
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.page_bg'))
+      AppLockCover()
     }
     .width('100%')
     .height('100%')

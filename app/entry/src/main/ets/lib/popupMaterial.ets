@@ -11,7 +11,7 @@
  * - 模块级 promptAction.showToast / showDialog 自 API 18 起废弃，AlertDialog.show 自 API 18 起废弃
  *   （AlertDialog 类自 API 26 起废弃），统一改走 UIContext，避免 UI 上下文歧义；
  * - 老系统 / 不支持材质的设备只去掉材质，其余参数（文案、按钮顺序、回调）原样交给系统；
- * - 短提示和菜单保留 ULTRA_THIN；模态对话框使用系统默认厚度 ULTRA_THICK，保留原生遮罩。
+ * - 短提示和菜单保留原生材质；模态保留原生超薄边沿并叠轻微主题染色；实色仅作兼容回退。
  * - ArkUI 的算力材质档位由设备和系统设定；ImmersiveStyle 表示样式，不是可设置的档位。
  */
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -54,17 +54,19 @@ export function titleBarMaterial(): SystemUiMaterial | undefined {
   return undefined;
 }
 
-// 模态需要遮挡底层账号和验证码；恢复官方默认 ULTRA_THICK。厚度不是设备算力档位。
 export function dialogMaterial(): SystemUiMaterial | undefined {
-  if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
-    if (deviceInfo.apiAvailable('26.0.0')) {
+  if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0')) {
+    try {
       if (isImmersiveMaterialAvailable()) {
         return new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.ULTRA_THICK,
-          applyShadow: true
+          style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
+          materialColor: $r('app.color.modal_glass_tint'),
+          applyShadow: true,
+          interactive: true,
+          lightEffect: {}
         });
       }
-    }
+    } catch (_) {}
   }
   return undefined;
 }
@@ -164,7 +166,7 @@ export function showMaterialToast(feedback: PromptAction, message: string): void
   } catch (err) {
     // 若材质请求失败，仍用相同位置和文案回退到系统 Toast。
     logToastMaterialPath('immersive-request-failed');
-    options.systemMaterial = undefined;
+    options.systemMaterial = dialogMaterial();
   }
   try {
     feedback.showToast(options);
@@ -178,6 +180,15 @@ export function showMaterialToast(feedback: PromptAction, message: string): void
  * 确认框（AlertDialog）：居中、标题 + 正文 + 两个文字动作，按钮顺序与回调原样透传。
  * 破坏性动作由调用方用 app.color.danger 标红，保持平台样式。
  */
+export function dialogWidth(): Dimension {
+  try {
+    const widthPx: number = AppStorage.get<number>('appWindowWidthPx') ?? 0;
+    const density: number = display.getDefaultDisplaySync().densityPixels;
+    if (widthPx > 0 && density > 0) return Math.min(480, Math.round(widthPx / density * 0.88));
+  } catch (_) {}
+  return '88%';
+}
+
 export function showPopupAlert(context: UIContext, options: AlertDialogParamWithButtons): void {
   // 原生同排文字动作；保留调用方的危险色、禁用状态和回调。
   if (options.primaryButton !== undefined) {
@@ -188,45 +199,45 @@ export function showPopupAlert(context: UIContext, options: AlertDialogParamWith
     options.secondaryButton.style = DialogButtonStyle.DEFAULT;
     options.secondaryButton.backgroundColor = Color.Transparent;
   }
-  const material: SystemUiMaterial | undefined = dialogMaterial();
-  if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
-    if (deviceInfo.apiAvailable('26.0.0')) {
-      if (material !== undefined) {
-        options.systemMaterial = material;
-      }
-    }
+  const material = dialogMaterial();
+  if (material !== undefined) {
+    options.systemMaterial = material;
+  } else {
+    options.backgroundColor = $r('app.color.card_bg');
+    options.backgroundBlurStyle = BlurStyle.NONE;
   }
-  try {
-    context.showAlertDialog(options);
-  } catch (err) {
-    // 确认框不能因为装饰效果卡住流程；去掉材质再试一次，仍失败则放弃。
-    options.systemMaterial = undefined;
-    try {
-      context.showAlertDialog(options);
-    } catch (fallbackErr) {
-      // ignore
-    }
-  }
+  options.autoCancel = false;
+  options.width = dialogWidth();
+  context.showAlertDialog(options);
 }
 
 /**
  * 系统对话框（showDialog）：返回 Promise，调用方保留原有 .catch 行为。
  * 不在内部重试：用户取消对话框同样会让 Promise reject，重试会把已取消的弹窗再弹一次。
  */
-export function showPopupDialog(context: UIContext,
-  options: promptAction.ShowDialogOptions): Promise<promptAction.ShowDialogSuccessResponse> {
-  const material: SystemUiMaterial | undefined = dialogMaterial();
-  if (deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION) {
-    if (deviceInfo.apiAvailable('26.0.0')) {
-      if (material !== undefined) {
-        options.systemMaterial = material;
-      }
+export function showPopupDialog(context: UIContext, options: promptAction.ShowDialogOptions):
+  Promise<promptAction.ShowDialogSuccessResponse> {
+  return new Promise<promptAction.ShowDialogSuccessResponse>((resolve, reject) => {
+    const actions: AlertDialogButtonOptions[] = (options.buttons ?? []).map(
+      (button: promptAction.Button, index: number): AlertDialogButtonOptions => {
+        return {
+          value: button.text, fontColor: button.color, style: DialogButtonStyle.DEFAULT,
+          action: () => resolve({ index: index })
+        };
+      });
+    const dialog: AlertDialogParamWithOptions = {
+      title: options.title, message: options.message ?? '', buttons: actions,
+      autoCancel: false, alignment: DialogAlignment.Center, width: dialogWidth(),
+      buttonDirection: actions.length > 2 ? DialogButtonDirection.VERTICAL : DialogButtonDirection.HORIZONTAL,
+      cancel: () => reject(new Error('dialog_cancelled'))
+    };
+    const material = dialogMaterial();
+    if (material !== undefined) {
+      dialog.systemMaterial = material;
+    } else {
+      dialog.backgroundColor = $r('app.color.card_bg');
+      dialog.backgroundBlurStyle = BlurStyle.NONE;
     }
-  }
-  try {
-    return context.getPromptAction().showDialog(options);
-  } catch (err) {
-    // 同步抛错也交给调用方的 .catch 处理，保持原有失败语义。
-    return Promise.reject(err);
-  }
+    context.showAlertDialog(dialog);
+  });
 }

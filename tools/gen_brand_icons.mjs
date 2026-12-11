@@ -13,9 +13,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import { fileURLToPath } from 'node:url';
 import { brandInk, darkSvgVariant, parsePalette } from './brand_contrast.mjs';
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname);
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT = path.resolve(ROOT, '..');
 const CONFIG = path.join(ROOT, 'brand-config.json');
 const MEDIA = path.join(PROJECT, 'app/entry/src/main/resources/base/media');

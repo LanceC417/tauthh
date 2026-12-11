@@ -38,6 +38,8 @@ import { pickPhotoQr } from '../lib/photoQr';
 import { setWindowPrivacy } from '../lib/privacy';
 import { isScreenshotBlocked } from '../lib/settings';
 import { showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { AppLockGate } from '../lib/appLockGate';
+import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
@@ -61,6 +63,9 @@ struct AddAccount {
   private fromLauncher: boolean = false;
   private autoScanStarted: boolean = false;
   private pageVisible: boolean = false;
+  // 全局应用锁：锁定时先遮蔽；桌面快捷扫码的自动扫码必须等解锁后再触发。
+  @StorageProp('appLockLocked') @Watch('onGlobalLockChanged') appLockLocked: boolean = true;
+  private lockCleanupId: number = -1;
   // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
   private pathStack: NavPathStack = new NavPathStack();
   private destinationPushed: boolean = false;
@@ -75,6 +80,13 @@ struct AddAccount {
   private titleTextModifier: TextModifier = new TextModifier();
 
   aboutToAppear(): void {
+    try {
+      this.lockCleanupId = AppLockGate.get().registerCleanup(() => {
+        this.handleLockedCleanup();
+      });
+    } catch (err) {
+      this.lockCleanupId = -1;
+    }
     try {
       const params: LauncherScanRoute = this.getUIContext().getRouter().getParams() as LauncherScanRoute;
       this.fromLauncher = AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) === true && params?.launcherScan === true;
@@ -99,8 +111,33 @@ struct AddAccount {
 
   aboutToDisappear(): void {
     this.closing = true;
+    if (this.lockCleanupId >= 0) {
+      try {
+        AppLockGate.get().unregisterCleanup(this.lockCleanupId);
+      } catch (err) {
+        // 门控未安装时忽略。
+      }
+      this.lockCleanupId = -1;
+    }
+    this.secretText = '';
     if (this.fromLauncher) {
       AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
+    }
+  }
+
+  // 全局锁生效 / 后台清理：先遮蔽，再清掉手动输入的密钥等敏感输入。
+  // 不主动关闭页面；桌面快捷扫码等解锁后再自动继续，取消/失败都不会绕过锁。
+  private handleLockedCleanup(): void {
+    this.secretText = '';
+    this.errorText = '';
+  }
+
+  private onGlobalLockChanged(): void {
+    if (this.appLockLocked) {
+      this.handleLockedCleanup();
+    } else {
+      // 从桌面快捷方式进入且尚未开始扫码：解锁后才自动拉起扫码。
+      this.startLauncherScanOnce();
     }
   }
 
@@ -155,7 +192,27 @@ struct AddAccount {
       return;
     }
     this.closing = true;
+    this.secretText = '';
     this.getUIContext().getRouter().back();
+  }
+
+  private beginSystemFlow(reason: string): number {
+    try {
+      return AppLockGate.get().beginSystemFlow(reason);
+    } catch (err) {
+      return -1;
+    }
+  }
+
+  private endSystemFlow(token: number): void {
+    if (token < 0) {
+      return;
+    }
+    try {
+      AppLockGate.get().endSystemFlow(token);
+    } catch (err) {
+      // 系统流程登记失败不影响主流程。
+    }
   }
 
   /* #endregion */
@@ -254,6 +311,7 @@ struct AddAccount {
     }
     this.busy = true;
     this.errorText = '';
+    const flowToken: number = this.beginSystemFlow('添加账号扫码');
     try {
       if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
         const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -286,6 +344,7 @@ struct AddAccount {
         this.errorText = '扫码失败，请重试';
       }
     } finally {
+      this.endSystemFlow(flowToken);
       this.busy = false;
       this.quickScanOpening = false;
     }
@@ -298,6 +357,7 @@ struct AddAccount {
     this.busy = true;
     this.choosingPhoto = true;
     this.errorText = '';
+    const flowToken: number = this.beginSystemFlow('从相册识别二维码');
     try {
       const value: string | null = await pickPhotoQr(false);
       if (value !== null && !this.closing) {
@@ -308,6 +368,7 @@ struct AddAccount {
         this.errorText = (err as Error).message;
       }
     } finally {
+      this.endSystemFlow(flowToken);
       this.choosingPhoto = false;
       this.busy = false;
     }
@@ -315,6 +376,16 @@ struct AddAccount {
 
   private startLauncherScanOnce(): void {
     if (!this.fromLauncher || this.autoScanStarted || this.closing || !this.pageVisible) {
+      return;
+    }
+    // 桌面快捷扫码只是请求：锁定时不得拉起相机，等解锁回调（onGlobalLockChanged）再继续。
+    let locked: boolean = true;
+    try {
+      locked = AppLockGate.get().isLockedNow();
+    } catch (err) {
+      locked = true;
+    }
+    if (locked) {
       return;
     }
     this.autoScanStarted = true;
@@ -619,26 +690,33 @@ struct AddAccount {
 
   /* #region build */
   build() {
-    Column() {
-      // 根 Navigation：不设标题 + 隐藏返回键 → 官方文档明确此时不显示标题栏；
-      // 页面唯一的关闭控件是 NavDestination 标题栏上的官方返回键（X）。
-      Navigation(this.pathStack) {
-        Column()
-          .width('100%')
-          .height('100%')
+    // 全局锁遮蔽必须盖住扫码/手动密钥表单。
+    Stack() {
+      Column() {
+        // 根 Navigation：不设标题 + 隐藏返回键 → 官方文档明确此时不显示标题栏；
+        // 页面唯一的关闭控件是 NavDestination 标题栏上的官方返回键（X）。
+        Navigation(this.pathStack) {
+          Column()
+            .width('100%')
+            .height('100%')
+        }
+        .navDestination(this.destinationBuilder)
+        .hideBackButton(true)
+        .hideToolBar(true)
+        .mode(NavigationMode.Stack)
+        .width('100%')
+        .height('100%')
       }
-      .navDestination(this.destinationBuilder)
-      .hideBackButton(true)
-      .hideToolBar(true)
-      .mode(NavigationMode.Stack)
       .width('100%')
       .height('100%')
+      .backgroundColor($r('app.color.page_bg'))
+      .padding({ top: this.safeTop, bottom: this.safeBottom })
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      AppLockCover()
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
-    .padding({ top: this.safeTop, bottom: this.safeBottom })
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
   /* #endregion */
 }

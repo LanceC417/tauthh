@@ -2,9 +2,10 @@
 /** 品牌图标包自检：配置、资源文件、映射优先级 */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { contrast, MIN_DARK_BRAND_CONTRAST, parsePalette, svgPaints } from './brand_contrast.mjs';
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname);
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT = path.resolve(ROOT, '..');
 const CONFIG = path.join(ROOT, 'brand-config.json');
 const MEDIA = path.join(PROJECT, 'app/entry/src/main/resources/base/media');

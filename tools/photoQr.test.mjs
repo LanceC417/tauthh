@@ -69,7 +69,8 @@ test('unsupported device, unavailable picker, and malformed images have controll
   const unsupported = create({ supported: false });
   await assert.rejects(unsupported.pick(false), /此设备不支持/);
   assert.equal(unsupported.selections(), 0);
-  await assert.rejects(create({ invalidPicker: true }).pick(false), /无法打开相册选择器/);
+  // 选择器抛错按“用户取消/不可用”处理：返回 null，由页面静默返回，不显示错误。
+  assert.equal(await create({ invalidPicker: true }).pick(false), null);
   await assert.rejects(create({ invalidDecode: true }).pick(false), /无法识别这张图片/);
   await assert.rejects(create().pick(false), /未找到账号绑定或迁移二维码/);
 });
@@ -85,7 +86,10 @@ test('Add Account sends recognized QR to the same handler as camera; cancel and 
     return new Promise((resolve) => { completion = resolve; });
   };
   const page = Object.assign(new (build(pick))(), {
-    busy: false, closing: false, handleScanValue: async (value) => { results.push(value); }
+    busy: false, closing: false, handleScanValue: async (value) => { results.push(value); },
+    // 相册入口现在登记系统流程（避免选择器回调里重复认证），测试用无副作用 stub 替代门控。
+    beginSystemFlow: () => 1,
+    endSystemFlow: () => {}
   });
   const first = page.scanFromAlbum();
   completion(testTOTP);

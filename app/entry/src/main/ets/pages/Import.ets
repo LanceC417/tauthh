@@ -68,9 +68,11 @@ import {
   isEnteDecryptSupported,
   isTwoFasDecryptSupported
 } from '../lib/migrationCrypto';
-import { dialogMaterial, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { dialogWidth, dialogMaterial, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
 import { isScreenshotBlocked } from '../lib/settings';
 import { setWindowPrivacy } from '../lib/privacy';
+import { AppLockGate } from '../lib/appLockGate';
+import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
@@ -253,6 +255,11 @@ struct Import {
   private pendingEncryptedKind: string = '';
   private pageVisible: boolean = false;
   private closing: boolean = false;
+  // 全局应用锁状态：锁定时本页先被 AppLockCover 遮蔽，再清掉待解密文本/预览/批次等敏感数据。
+  @StorageProp('appLockLocked') @Watch('onGlobalLockChanged') appLockLocked: boolean = true;
+  // 页面会话代际：取消、锁定、离开页面、重新选择来源都会推进；异步解密/读库回来时代际不符就整体丢弃。
+  private sessionToken: number = 0;
+  private lockCleanupId: number = -1;
   private pathStack: NavPathStack = new NavPathStack();
   private destinationPushed: boolean = false;
   private titleBarOptions: NavigationTitleOptions = {
@@ -271,16 +278,23 @@ struct Import {
       }
     }),
     alignment: DialogAlignment.Center,
-    width: '86%',
+    width: dialogWidth(),
     maskColor: '#66000000',
-    autoCancel: true,
+    autoCancel: false,
     cancel: () => {
       this.wipePasswordSession();
     },
-    systemMaterial: this.passwordDialogMaterial()
+    systemMaterial: dialogMaterial()
   });
 
   aboutToAppear(): void {
+    try {
+      this.lockCleanupId = AppLockGate.get().registerCleanup(() => {
+        this.handleLockedCleanup();
+      });
+    } catch (err) {
+      this.lockCleanupId = -1;
+    }
     this.titleTextModifier.fontSize(18);
     this.titleTextModifier.fontWeight(FontWeight.Bold);
     this.titleTextModifier.fontColor($r('app.color.text_primary'));
@@ -302,6 +316,20 @@ struct Import {
 
   aboutToDisappear(): void {
     this.closing = true;
+    this.sessionToken = this.sessionToken + 1;
+    if (this.lockCleanupId >= 0) {
+      try {
+        AppLockGate.get().unregisterCleanup(this.lockCleanupId);
+      } catch (err) {
+        // 门控未安装时忽略。
+      }
+      this.lockCleanupId = -1;
+    }
+    try {
+      this.passwordDialog.close();
+    } catch (err) {
+      // 未打开时关闭无副作用。
+    }
     this.wipePasswordSession();
   }
 
@@ -352,6 +380,13 @@ struct Import {
       return;
     }
     this.closing = true;
+    // 关闭页面前作废所有在途解密/读库回调：它们返回后不得再跳转、弹窗或写入。
+    this.sessionToken = this.sessionToken + 1;
+    try {
+      this.passwordDialog.close();
+    } catch (err) {
+      // 未打开时关闭无副作用。
+    }
     this.wipePasswordSession();
     this.getUIContext().getRouter().back();
   }
@@ -371,9 +406,6 @@ struct Import {
     await setWindowPrivacy(context, blocked);
   }
 
-  private passwordDialogMaterial(): SystemUiMaterial | undefined {
-    return dialogMaterial();
-  }
 
   /* #endregion */
 
@@ -383,6 +415,56 @@ struct Import {
     this.passwordInput = '';
     this.pendingEncryptedText = '';
     this.pendingEncryptedKind = '';
+  }
+
+  private beginSystemFlow(reason: string): number {
+    try {
+      return AppLockGate.get().beginSystemFlow(reason);
+    } catch (err) {
+      return -1;
+    }
+  }
+
+  private endSystemFlow(token: number): void {
+    if (token < 0) {
+      return;
+    }
+    try {
+      AppLockGate.get().endSystemFlow(token);
+    } catch (err) {
+      // 系统流程登记失败不影响主流程。
+    }
+  }
+
+  // 全局锁生效 / 后台清理：先遮蔽（AppLockCover），再清掉所有敏感待处理数据与弹窗。
+  // 不主动跳转；未完成的异步操作由 sessionToken 作废结果。
+  private handleLockedCleanup(): void {
+    this.sessionToken = this.sessionToken + 1;
+    this.wipePasswordSession();
+    try {
+      this.passwordDialog.close();
+    } catch (err) {
+      // 未打开时关闭无副作用。
+    }
+    this.plan = null;
+    this.previewSource = '';
+    this.previewNote = '';
+    this.skippedItems = [];
+    this.sourceText = '';
+    this.googleState = null;
+    this.googleChoosingPhoto = false;
+    this.refreshGoogleProgress();
+    this.importResultText = '';
+    this.importFailures = [];
+    this.errorText = '';
+    this.statusText = '';
+    this.panel = 'sources';
+  }
+
+  private onGlobalLockChanged(): void {
+    if (this.appLockLocked) {
+      this.handleLockedCleanup();
+    }
   }
 
   private resetToSources(): void {
@@ -492,12 +574,20 @@ struct Import {
   }
 
   // 解析结果 + 当前已存账号 → 预览计划；这一步不写库。
-  private async applySourceResult(result: ImportSourceResult, sourceLabel: string): Promise<void> {
+  // 读库期间若用户取消/锁定/离开（sessionToken 变化），返回 false 且不修改任何展示状态。
+  private async applySourceResult(result: ImportSourceResult, sourceLabel: string): Promise<boolean> {
+    const token: number = this.sessionToken;
     let existing: StoredAccount[];
     try {
       existing = await loadAllAccounts();
     } catch (err) {
+      if (token !== this.sessionToken || this.closing) {
+        return false;
+      }
       throw new Error('无法读取现有账号，暂不能检查重复或冲突。请重试，尚未写入任何账号。');
+    }
+    if (token !== this.sessionToken || this.closing || this.appLockLocked) {
+      return false;
     }
     this.plan = buildImportPlan(result.candidates, existing);
     this.skippedItems = result.skipped;
@@ -506,15 +596,27 @@ struct Import {
     this.panel = 'preview';
     this.errorText = '';
     this.statusText = '';
+    return true;
   }
 
   // 密码弹窗提交：只在本地解密，错误只回显给弹窗，不写任何账号。
+  // 2FAS / Aegis / Ente 统一会话保护：解密前记录代际、来源类型与密文；
+  // 解密/读库返回后只要代际变了、页面关闭、已锁定或待处理来源被替换，就整体丢弃：
+  // 不写预览、不跳转、不弹提示，也不覆盖用户随后发起的新操作。
   private async submitImportPassword(password: string): Promise<ImportPasswordResult> {
     if (password.length === 0) {
       const empty: ImportPasswordResult = { message: '请输入备份密码', clearInput: false };
       return empty;
     }
-    if (this.pendingEncryptedKind === '2fas') {
+    const token: number = this.sessionToken;
+    const kind: string = this.pendingEncryptedKind;
+    const encryptedText: string = this.pendingEncryptedText;
+    const isStale = (): boolean => {
+      return token !== this.sessionToken || this.closing || this.appLockLocked
+        || this.pendingEncryptedKind !== kind || this.pendingEncryptedText !== encryptedText;
+    };
+    const discarded: ImportPasswordResult = { message: '', clearInput: true };
+    if (kind === '2fas') {
       if (!isTwoFasDecryptSupported()) {
         const unsupported: ImportPasswordResult = {
           message: '当前设备暂不支持解密 2FAS 加密备份，请在 2FAS 中关闭备份密码后重新导出。',
@@ -524,17 +626,24 @@ struct Import {
       }
       try {
         const result: ImportSourceResult =
-          await decryptTwoFasBackup(this.pendingEncryptedText, password, createDeviceTwoFasCrypto(), '2FAS 加密备份');
-        await this.applySourceResult(result, '2FAS 加密备份');
+          await decryptTwoFasBackup(encryptedText, password, createDeviceTwoFasCrypto(), '2FAS 加密备份');
+        if (isStale()) {
+          return discarded;
+        }
+        const applied: boolean = await this.applySourceResult(result, '2FAS 加密备份');
+        if (!applied) {
+          return discarded;
+        }
         this.wipePasswordSession();
-        const ok: ImportPasswordResult = { message: '', clearInput: true };
-        return ok;
+        return { message: '', clearInput: true };
       } catch (err) {
-        const failed: ImportPasswordResult = { message: (err as Error).message, clearInput: true };
-        return failed;
+        if (isStale()) {
+          return discarded;
+        }
+        return { message: (err as Error).message, clearInput: true };
       }
     }
-    if (this.pendingEncryptedKind === 'aegis') {
+    if (kind === 'aegis') {
       if (!isAegisDecryptSupported()) {
         const unsupported: ImportPasswordResult = {
           message: '当前设备暂不支持解密 Aegis 加密备份。',
@@ -544,35 +653,47 @@ struct Import {
       }
       try {
         const result: ImportSourceResult =
-          await decryptAegisVault(this.pendingEncryptedText, password, createDeviceAegisCrypto());
-        await this.applySourceResult(result, 'Aegis 加密备份');
-        this.wipePasswordSession();
-        const ok: ImportPasswordResult = { message: '', clearInput: true };
-        return ok;
-      } catch (err) {
-        const failed: ImportPasswordResult = { message: (err as Error).message, clearInput: true };
-        return failed;
-      }
-    }
-    if (this.pendingEncryptedKind === 'ente') {
-      if (!isEnteDecryptSupported()) {
-        return { message: '当前设备不能离线解密 Ente 备份，可改用 .txt 导出。', clearInput: true };
-      }
-      const encryptedText: string = this.pendingEncryptedText;
-      try {
-        const result = await decryptEnteBackup(encryptedText, password, createDeviceEnteCrypto());
-        if (this.closing || this.pendingEncryptedKind !== 'ente' || this.pendingEncryptedText !== encryptedText) {
-          return { message: '', clearInput: true };
+          await decryptAegisVault(encryptedText, password, createDeviceAegisCrypto());
+        if (isStale()) {
+          return discarded;
         }
-        await this.applySourceResult(result, 'Ente 加密备份');
+        const applied: boolean = await this.applySourceResult(result, 'Aegis 加密备份');
+        if (!applied) {
+          return discarded;
+        }
         this.wipePasswordSession();
         return { message: '', clearInput: true };
       } catch (err) {
+        if (isStale()) {
+          return discarded;
+        }
         return { message: (err as Error).message, clearInput: true };
       }
     }
-    const stale: ImportPasswordResult = { message: '没有待解密的备份，请重新选择文件', clearInput: true };
-    return stale;
+    if (kind === 'ente') {
+      if (!isEnteDecryptSupported()) {
+        return { message: '当前设备不能离线解密 Ente 备份，可改用 .txt 导出。', clearInput: true };
+      }
+      try {
+        const result: ImportSourceResult =
+          await decryptEnteBackup(encryptedText, password, createDeviceEnteCrypto());
+        if (isStale()) {
+          return discarded;
+        }
+        const applied: boolean = await this.applySourceResult(result, 'Ente 加密备份');
+        if (!applied) {
+          return discarded;
+        }
+        this.wipePasswordSession();
+        return { message: '', clearInput: true };
+      } catch (err) {
+        if (isStale()) {
+          return discarded;
+        }
+        return { message: (err as Error).message, clearInput: true };
+      }
+    }
+    return { message: '没有待解密的备份，请重新选择文件', clearInput: true };
   }
 
   /* #endregion */
@@ -584,6 +705,7 @@ struct Import {
     }
     this.busy = true;
     this.errorText = '';
+    const flowToken: number = this.beginSystemFlow('选择导入文件');
     try {
       const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const picked = await pickImportFile(context);
@@ -596,6 +718,7 @@ struct Import {
     } catch (err) {
       this.errorText = (err as Error).message;
     } finally {
+      this.endSystemFlow(flowToken);
       this.busy = false;
     }
   }
@@ -611,6 +734,7 @@ struct Import {
     }
     this.busy = true;
     this.errorText = '';
+    const flowToken: number = this.beginSystemFlow('扫描迁移二维码');
     try {
       if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
         const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -641,6 +765,7 @@ struct Import {
         this.errorText = message.length > 0 && message.indexOf('批次') >= 0 ? message : '扫码失败，请重试';
       }
     } finally {
+      this.endSystemFlow(flowToken);
       this.busy = false;
     }
   }
@@ -668,6 +793,7 @@ struct Import {
     this.busy = true;
     this.googleChoosingPhoto = true;
     this.errorText = '';
+    const flowToken: number = this.beginSystemFlow('从相册识别二维码');
     try {
       const value: string | null = await pickPhotoQr(true);
       if (value !== null && !this.closing && this.panel === 'google') {
@@ -678,6 +804,7 @@ struct Import {
         this.errorText = (err as Error).message;
       }
     } finally {
+      this.endSystemFlow(flowToken);
       this.googleChoosingPhoto = false;
       this.busy = false;
     }
@@ -772,12 +899,17 @@ struct Import {
     }
     this.busy = true;
     this.errorText = '';
+    const token: number = this.sessionToken;
     try {
       let existing: StoredAccount[];
       try {
         existing = await loadAllAccounts();
       } catch (err) {
         throw new Error('无法读取现有账号，不能检查重复或冲突。请重试，尚未写入任何账号。');
+      }
+      // 读库期间用户取消/锁定/离开：直接放弃，不写任何账号。
+      if (token !== this.sessionToken || this.closing) {
+        return;
       }
       const candidates: ImportCandidate[] = [];
       for (let i = 0; i < current.items.length; i++) {
@@ -1396,24 +1528,31 @@ struct Import {
 
   /* #region build */
   build() {
-    Column() {
-      Navigation(this.pathStack) {
-        Column()
-          .width('100%')
-          .height('100%')
+    // 全局锁遮蔽必须盖住整页：导入预览、密码弹窗与结果都不得在锁定时可见。
+    Stack() {
+      Column() {
+        Navigation(this.pathStack) {
+          Column()
+            .width('100%')
+            .height('100%')
+        }
+        .navDestination(this.destinationBuilder)
+        .hideBackButton(true)
+        .hideToolBar(true)
+        .mode(NavigationMode.Stack)
+        .width('100%')
+        .height('100%')
       }
-      .navDestination(this.destinationBuilder)
-      .hideBackButton(true)
-      .hideToolBar(true)
-      .mode(NavigationMode.Stack)
       .width('100%')
       .height('100%')
+      .backgroundColor($r('app.color.page_bg'))
+      .padding({ top: this.safeTop, bottom: this.safeBottom })
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      AppLockCover()
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.page_bg'))
-    .padding({ top: this.safeTop, bottom: this.safeBottom })
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
   /* #endregion */
 }

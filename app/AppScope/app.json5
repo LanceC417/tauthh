@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.linksc.tauthh",
     "vendor": "linksc",
-    "versionCode": 1000056,
-    "versionName": "0.5.6",
+    "versionCode": 1000057,
+    "versionName": "0.5.7",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

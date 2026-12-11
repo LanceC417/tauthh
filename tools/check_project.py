@@ -7,6 +7,7 @@
   3. 系统备份开关、页面注册、静态扫码快捷方式、bundle 信息
   4. 主题色 base/dark 是否齐全（复用 check_theme 逻辑）
   5. 页面是否残留硬编码颜色（白名单外）
+  6. 主题色对比度回归（tools/check_contrast.py）、设备类型、相机权限说明、隐私页
 用法：python3 tools/check_project.py
 退出码非 0 表示存在 ERROR。
 """
@@ -15,6 +16,7 @@ import re
 import sys
 from pathlib import Path
 
+from check_contrast import contrast_errors
 from check_theme import theme_gaps
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -93,10 +95,12 @@ def main() -> int:
                 "lib/reorder.ets", "pages/Index.ets", "pages/Migration.ets"]:
         check((ENTRY / "ets" / rel).exists(), f"核心文件缺失：{rel}")
 
-    # 8. 主题色一致性
+    # 8. 主题色一致性 + 对比度回归（浅色/深色正常文本 >= 4.5:1）
     _, missing_base, missing_dark = theme_gaps(ENTRY / "resources", ENTRY / "ets")
     check(not missing_base, f"base 缺少主题色：{missing_base}")
     check(not missing_dark, f"dark 缺少主题色：{missing_dark}")
+    for message in contrast_errors(ENTRY / "resources"):
+        errors.append(message)
 
     # 9. 页面硬编码颜色白名单
     allowed = {"#66000000", "#99000000"}
@@ -114,6 +118,36 @@ def main() -> int:
           "AccountItem 未用 @Observed 装饰，原位更新不会触发卡片重渲染")
     check("@ObjectLink item: AccountItem" in index_src,
           "缺少用 @ObjectLink 接收 AccountItem 的卡片子组件")
+
+    # 11. 设备类型：只声明已验证的手机/平板，未验证形态不冒充支持
+    device_types_match = re.search(r'"deviceTypes"\s*:\s*\[(.*?)\]', module_json5, re.S)
+    device_types = re.findall(r'"([^"]+)"', device_types_match.group(1)) if device_types_match else []
+    check(device_types == ["phone", "tablet"],
+          f"deviceTypes 应只含已验证的 phone/tablet，实际：{device_types}")
+
+    # 12. 相机权限专用说明：不得复用应用简介，且中英文资源都要有
+    check('"reason": "$string:camera_permission_reason"' in module_json5,
+          "CAMERA 权限说明应使用专用资源 camera_permission_reason")
+    base_strings = {item.get("name"): item.get("value", "") for item in
+                    json.loads((ENTRY / "resources/base/element/string.json").read_text())["string"]}
+    en_us_path = ENTRY / "resources/en_US/element/string.json"
+    check(en_us_path.exists(), "缺少 en_US/element/string.json")
+    en_us_strings = ({item.get("name"): item.get("value", "") for item in
+                      json.loads(en_us_path.read_text())["string"]} if en_us_path.exists() else {})
+    camera_reason = base_strings.get("camera_permission_reason", "")
+    check(len(camera_reason) > 0, "base 资源缺少 camera_permission_reason")
+    check("扫码" in camera_reason or "扫描" in camera_reason, "相机权限说明应写明仅用于扫码")
+    for name in base_strings:
+        check(bool(str(en_us_strings.get(name, "")).strip()), f"en_US 缺少字符串资源：{name}")
+
+    # 13. 隐私页注册与文案边界：联系渠道只写应用市场页面，不编造主体/邮箱/网址
+    check("pages/Privacy" in pages, "main_pages.json 未注册隐私页 pages/Privacy")
+    privacy_path = ENTRY / "ets/pages/Privacy.ets"
+    if privacy_path.exists():
+        privacy_src = privacy_path.read_text()
+        check("请通过应用市场页面联系开发者" in privacy_src, "隐私页缺少统一的联系渠道说明")
+        check("http://" not in privacy_src and "https://" not in privacy_src and "mailto:" not in privacy_src,
+              "隐私页不得编造网址或邮箱联系方式")
 
     print("== TauthH 静态检查 ==")
     for item in errors:
