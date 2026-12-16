@@ -77,6 +77,20 @@ export function themeModeLabel(mode: string): string {
   return '跟随系统';
 }
 
+/** 同步读取应用锁开关：冷启动首帧前决定是否遮蔽，避免关闭应用锁时闪一下锁屏层。 */
+export function isAppLockEnabledSync(context: common.UIAbilityContext): boolean {
+  try {
+    const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: STORE_NAME });
+    const value = store.getSync(KEY_APP_LOCK, false);
+    if (typeof value !== 'boolean') {
+      throw new Error('Invalid app-lock preference');
+    }
+    return value;
+  } catch (err) {
+    throw err as Error;
+  }
+}
+
 export async function isAppLockEnabled(context: common.UIAbilityContext): Promise<boolean> {
   try {
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);

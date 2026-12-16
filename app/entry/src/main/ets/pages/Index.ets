@@ -39,7 +39,7 @@ import {
   isScreenshotBlocked
 } from '../lib/settings';
 import { issuerColor, issuerInitial } from '../lib/icons';
-import { BrandBadge, brandBadgeFor } from '../lib/brandIcons';
+import { BrandBadge, brandBadgeByKey, brandBadgeFor } from '../lib/brandIcons';
 import { isAutoTimeEnabled } from '../lib/timecheck';
 import { setWindowPrivacy } from '../lib/privacy';
 import { groupAccountsForHome, HomeGroup } from '../lib/homeGrouping';
@@ -1178,7 +1178,10 @@ struct Index {
         item.ring.value = item.remaining;
         item.pinned = group.pinned;
         item.selected = this.selectionMode && this.isSelectedId(record.id);
-        const badge: BrandBadge | null = brandBadgeFor(record.issuer, record.account);
+        let badge: BrandBadge | null = brandBadgeByKey(record.iconKey);
+        if (badge === null) {
+          badge = brandBadgeFor(record.issuer, record.account);
+        }
         if (badge !== null) {
           item.badgeIcon = badge.icon;
           item.badgeColor = badge.color;

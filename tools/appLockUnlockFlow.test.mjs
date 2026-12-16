@@ -7,10 +7,11 @@ import * as policy from '../app/entry/src/main/ets/lib/appLockPolicy.ts';
 const read = (name) => readFileSync(new URL('../app/entry/src/main/ets/' + name, import.meta.url), 'utf8');
 const source = read('lib/appLockGate.ets').replace(/^import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];\s*/gm, '').replace(/^export /gm, '');
 const makeGate = new Function(...Object.keys(policy),
-  'AppStorage', 'isAppLockEnabled', 'authenticateWithFeedback', 'hilog', 'setTimeout', 'clearTimeout',
+  'AppStorage', 'isAppLockEnabled', 'isAppLockEnabledSync', 'authenticateWithFeedback', 'hilog',
+  'setTimeout', 'clearTimeout',
   stripTypeScriptTypes(source) + '\nreturn new AppLockGate();');
 
-function harness() {
+function harness(options = {}) {
   const storage = new Map();
   const jobs = new Map();
   let count = 0;
@@ -18,7 +19,11 @@ function harness() {
   let sequence = 0;
   const gate = makeGate(...Object.values(policy),
     { setOrCreate: (key, value) => storage.set(key, value) },
-    async () => true,
+    async () => options.enabled !== false,
+    () => {
+      if (options.syncThrows) throw new Error('sync unavailable');
+      return options.enabled !== false;
+    },
     () => { count++; return new Promise(resolve => { resolveAuth = resolve; }); },
     { info() {}, debug() {}, warn() {}, error() {} },
     (callback) => { jobs.set(++sequence, callback); return sequence; },
@@ -88,4 +93,46 @@ test('系统锁屏取消未启动的自动弹窗，且不会沿用之前的成�
   h.gate.setAuthenticationSurfaceReady(true);
   await h.flush();
   assert.equal(h.launches(), 2);
+});
+
+test('关闭应用锁：冷启动直接解锁，后台退出/锁屏不清空页面也不弹认证', async () => {
+  const h = harness({ enabled: false });
+  await h.gate.install({});
+  assert.equal(h.storage.get('appLockLocked'), false);
+  let cleaned = 0;
+  h.gate.registerCleanup(() => { cleaned++; });
+  h.gate.setAuthenticationSurfaceReady(true);
+  h.gate.onForeground('cold');
+  await h.flush();
+  assert.equal(h.launches(), 0);
+
+  // 上滑退出：页面保持原样，不锁、不清理、不触发认证。
+  h.gate.onBackground();
+  h.gate.onWindowUnavailable();
+  assert.equal(h.storage.get('appLockLocked'), false);
+  assert.equal(cleaned, 0);
+  assert.equal(h.gate.isLockedNow(), false);
+  h.gate.onSecurityBoundary();
+  assert.equal(h.storage.get('appLockLocked'), false);
+  assert.equal(cleaned, 0);
+  await h.flush();
+  assert.equal(h.launches(), 0);
+
+  // 再次打开：仍是未锁定状态，无需认证。
+  h.gate.onForeground('resume');
+  assert.equal(h.storage.get('appLockLocked'), false);
+  assert.equal(await h.gate.requestUnlock('test'), true);
+  assert.equal(h.launches(), 0);
+});
+
+test('同步读取应用锁设置失败时回退异步读取，启用时仍先遮蔽', async () => {
+  const h = harness({ enabled: true, syncThrows: true });
+  const installing = h.gate.install({});
+  assert.equal(h.storage.get('appLockLocked'), true);
+  await installing;
+  assert.equal(h.storage.get('appLockLocked'), true);
+  h.gate.onForeground('cold');
+  h.gate.setAuthenticationSurfaceReady(true);
+  await h.flush();
+  assert.equal(h.launches(), 1);
 });

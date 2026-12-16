@@ -69,6 +69,10 @@
       "value": "#C71D23"
     },
     {
+      "name": "brand_ink_forgejo",
+      "value": "#FB923C"
+    },
+    {
       "name": "brand_ink_docker",
       "value": "#2496ED"
     },

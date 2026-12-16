@@ -16,7 +16,7 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppAuthOutcome, authenticateWithFeedback } from './applock';
-import { isAppLockEnabled } from './settings';
+import { isAppLockEnabled, isAppLockEnabledSync } from './settings';
 import {
   AppLockEvent,
   AppLockState,
@@ -142,6 +142,24 @@ export class AppLockGate {
     this.pendingSuccessGeneration = -1;
     this.pendingSuccessToken = -1;
     this.systemFlowTokens = [];
+    let enabled: boolean | null = null;
+    try {
+      enabled = isAppLockEnabledSync(context);
+    } catch (err) {
+      enabled = null;
+    }
+    if (enabled !== null) {
+      // 设置已知：关闭时首帧直接是正常页面；开启时仍从遮蔽态开始。
+      this.apply(eventInitialize(enabled));
+      hilog.info(DOMAIN, TAG, 'startup preference enabled=%{public}s', String(enabled));
+      if (this.foreground) {
+        this.applyForeground();
+      }
+      this.installed = true;
+      this.installing = null;
+      this.scheduleAutoPrompt();
+      return Promise.resolve();
+    }
     this.apply(eventInitialize(true));
     this.installing = this.doInstall();
     return this.installing;
@@ -244,18 +262,25 @@ export class AppLockGate {
     }
   }
 
-  /** 进入后台：先同步执行页面清理回调（逐个 try/catch），再锁定。 */
+  /** 进入后台：启用应用锁时先同步清理页面再锁定；未启用时保持原页面与数据不变。 */
   onBackground(): void {
     this.foreground = false;
     this.cancelAutoPrompt();
     if (this.state.systemFlowDepth === 0 && this.authPromise === null) this.rearmAutoPrompt();
+    if (!this.state.enabled) {
+      this.apply(eventBackground());
+      return;
+    }
     this.runCleanups();
     this.apply(eventBackground());
   }
 
-  /** 系统锁屏和 Ability 销毁是独立的安全边界，不能沿用选择器的临时会话。 */
+  /** 系统锁屏和 Ability 销毁是独立的安全边界，不能沿用选择器的临时会话；未启用时不做处理。 */
   onSecurityBoundary(): void {
     this.rearmAutoPrompt();
+    if (!this.state.enabled) {
+      return;
+    }
     this.runCleanups();
     this.pendingSuccessGeneration = -1;
     this.pendingSuccessToken = -1;

@@ -42,6 +42,32 @@ test('初始状态默认锁定（安装完成前不会短暂露出内容）', ()
   assert.equal(shouldAuthenticateOnForeground(INITIAL_APP_LOCK_STATE, 0), false);
 });
 
+test('关闭应用锁：进入后台、系统流程结束都不锁定，回到前台保持解锁', () => {
+  const disabled = initialize(false);
+  const background = reduceAppLock(disabled, { type: 'background' });
+  assert.equal(background.enabled, false);
+  assert.equal(background.phase, 'unlocked');
+  assert.equal(isLocked(background), false);
+  assert.equal(background.backgrounded, true);
+  assert.equal(background.generation, disabled.generation);
+
+  const foreground = reduceAppLock(background, { type: 'foreground', enabled: false, now: 1000 });
+  assert.equal(foreground.phase, 'unlocked');
+  assert.equal(foreground.backgrounded, false);
+  assert.equal(shouldAuthenticateOnForeground(foreground, 1000), false);
+
+  const flowEnded = reduce(
+    disabled,
+    [
+      { type: 'system-flow-begin', now: 1000 },
+      { type: 'background' },
+      { type: 'system-flow-end', now: 1100 }
+    ]
+  );
+  assert.equal(flowEnded.phase, 'unlocked');
+  assert.equal(isLocked(flowEnded), false);
+});
+
 test('后台必锁：解锁后进入后台立即锁定并作废在途认证', () => {
   const unlocked = unlockedState();
   assert.equal(unlocked.phase, 'unlocked');

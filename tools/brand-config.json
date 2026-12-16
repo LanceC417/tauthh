@@ -170,7 +170,8 @@
     "color": "#FC6D26",
     "source": "simple:gitlab",
     "tokens": [
-      "gitlab"
+      "gitlab",
+      "gitlab.com"
     ]
   },
   {
@@ -189,7 +190,18 @@
     "source": "simple:gitee",
     "tokens": [
       "gitee",
-      "码云"
+      "码云",
+      "gitee.com"
+    ]
+  },
+  {
+    "key": "forgejo",
+    "name": "Forgejo",
+    "color": "#FB923C",
+    "source": "simple:forgejo",
+    "tokens": [
+      "forgejo",
+      "forgejo.org"
     ]
   },
   {
@@ -436,7 +448,9 @@
     "color": "#000000",
     "source": "simple:x",
     "tokens": [
+      "x",
       "twitter",
+      "推特",
       "x corp"
     ]
   },

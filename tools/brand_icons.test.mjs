@@ -137,11 +137,42 @@ const samples = [
   ['GitHub', 'dev@gmail.com', 'github'],
   ['', 'user@gmail.com', 'google'],
   ['', 'someone@outlook.com', 'microsoft'],
+  // 新旧名称都要认：X 改名后既要认旧称 Twitter，也要认新称 X，且单字母规则不误伤 Xbox
+  ['X', 'me@x.com', 'x'],
+  ['X (Twitter)', 'me@x.com', 'x'],
+  ['Twitter', 'me@twitter.com', 'x'],
+  ['推特', 'me@x.com', 'x'],
+  ['X Corp', 'me@x.com', 'x'],
+  ['Xbox', 'me@xbox.com', 'xbox'],
+  ['Netflix', 'me@netflix.com', null],
+  // 代码托管平台
+  ['Forgejo', 'me@forgejo.org', 'forgejo'],
+  ['GitLab', 'me@gitlab.com', 'gitlab'],
+  ['GitLab Enterprise', 'me@gitlab.com', 'gitlab'],
+  ['Gitee', 'me@gitee.com', 'gitee'],
+  ['码云', 'me@gitee.com', 'gitee'],
 ];
 for (const [issuer, account, expected] of samples) {
   const got = match(issuer, account);
   check(got === expected, `映射错误：${issuer} -> ${got}，期望 ${expected}`);
 }
+
+// 手动选择的图标按 key 精确取，不受站点名称影响；未选中时回退自动识别
+const byKey = brandModule.brandBadgeByKey;
+function matchKey(key) {
+  const badge = byKey(key);
+  return badge === null ? null : badge.icon.replace('app.media.ic_brand_', '');
+}
+check(matchKey('x') === 'x', `手动图标 key 错误：x -> ${matchKey('x')}`);
+check(matchKey('forgejo') === 'forgejo', `手动图标 key 错误：forgejo -> ${matchKey('forgejo')}`);
+check(matchKey(' X ') === 'x', `手动图标 key 应忽略大小写与空白：${matchKey(' X ')}`);
+check(matchKey('') === null, '空 key 不应匹配图标');
+check(matchKey('not-a-brand') === null, '未知 key 不应匹配图标');
+const options = brandModule.brandOptions();
+check(options.length === config.length, `可选品牌数量不一致：${options.length} != ${config.length}`);
+check(options.every((item) => typeof item.key === 'string' && item.key.length > 0 && item.name.length > 0),
+  '可选品牌缺少 key/name');
+check(new Set(options.map((item) => item.key)).size === options.length, '可选品牌 key 重复');
 
 if (failed === 0) {
   console.log(`  全部通过：${config.length} 个品牌图标、${samples.length} 个映射样例`);

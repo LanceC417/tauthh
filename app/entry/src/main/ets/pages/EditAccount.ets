@@ -22,13 +22,292 @@ import {
 import { loadAllAccounts, updateAccount, deleteAccount } from '../lib/storage';
 import { moveAccountToTop, moveAccountUp, moveAccountDown } from '../lib/reorder';
 import { setWindowPrivacy } from '../lib/privacy';
-import { showPopupAlert, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { dialogWidth, dialogMaterial, showPopupAlert, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import {
+  BrandBadge,
+  BrandOption,
+  brandBadgeByKey,
+  brandBadgeFor,
+  brandOptionByKey,
+  brandOptions
+} from '../lib/brandIcons';
+import { issuerColor, issuerInitial } from '../lib/icons';
 import { AppLockGate } from '../lib/appLockGate';
 import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
 
 // 本地路由栈里的目标页名称：内容由 destinationBuilder 构建，不依赖系统路由表。
 const DESTINATION_NAME: string = 'EditAccountContent';
+
+interface IconChoice {
+  key: string;
+  name: string;
+  icon: Resource;
+  color: Resource;
+  tint: boolean;
+  search: string;
+}
+
+function loadIconChoices(): IconChoice[] {
+  const options: BrandOption[] = brandOptions();
+  const choices: IconChoice[] = [];
+  for (let i = 0; i < options.length; i++) {
+    const option: BrandOption = options[i];
+    const choice: IconChoice = {
+      key: option.key,
+      name: option.name,
+      icon: option.icon,
+      color: option.color,
+      tint: option.tint,
+      search: (option.key + ' ' + option.name + ' ' + option.tokens.join(' ')).toLowerCase()
+    };
+    choices.push(choice);
+  }
+  return choices;
+}
+
+@Component
+struct BrandBadgePreview {
+  @Prop issuer: string = '';
+  @Prop account: string = '';
+  @Prop iconKey: string = '';
+  @Prop diameter: number = 36;
+  @Prop glyph: number = 22;
+
+  private currentBadge(): BrandBadge | null {
+    if (this.iconKey.length > 0) {
+      const picked: BrandBadge | null = brandBadgeByKey(this.iconKey);
+      if (picked !== null) {
+        return picked;
+      }
+    }
+    return brandBadgeFor(this.issuer, this.account);
+  }
+
+  private hasBadge(): boolean {
+    return this.currentBadge() !== null;
+  }
+
+  private iconRes(): Resource {
+    const badge: BrandBadge | null = this.currentBadge();
+    return badge !== null ? badge.icon : $r('app.media.ic_brand_x');
+  }
+
+  private iconColor(): ResourceColor {
+    const badge: BrandBadge | null = this.currentBadge();
+    return badge !== null ? badge.color : $r('app.color.text_secondary');
+  }
+
+  private iconTint(): boolean {
+    const badge: BrandBadge | null = this.currentBadge();
+    return badge === null ? true : badge.tint;
+  }
+
+  build() {
+    if (this.hasBadge()) {
+      Row() {
+        if (this.iconTint()) {
+          Image(this.iconRes())
+            .width(this.glyph)
+            .height(this.glyph)
+            .fillColor(this.iconColor())
+        } else {
+          Image(this.iconRes())
+            .width(this.glyph)
+            .height(this.glyph)
+        }
+      }
+      .width(this.diameter)
+      .height(this.diameter)
+      .borderRadius(this.diameter / 2)
+      .backgroundColor($r('app.color.modal_glass_tint'))
+      .justifyContent(FlexAlign.Center)
+    } else {
+      Text(issuerInitial(this.issuer))
+        .width(this.diameter)
+        .height(this.diameter)
+        .borderRadius(this.diameter / 2)
+        .backgroundColor($r('app.color.modal_glass_tint'))
+        .fontColor(issuerColor(this.issuer))
+        .fontSize(17)
+        .fontWeight(FontWeight.Bold)
+        .textAlign(TextAlign.Center)
+    }
+  }
+}
+
+@CustomDialog
+struct IconPickerDialog {
+  controller: CustomDialogController
+  @Link selectedKey: string
+  @Link issuer: string
+  @Link account: string
+  @State query: string = ''
+  @State draftKey: string = ''
+  choices: IconChoice[] = []
+
+  aboutToAppear(): void {
+    this.query = '';
+    this.draftKey = this.selectedKey;
+  }
+
+  private filteredChoices(): IconChoice[] {
+    const q: string = this.query.trim().toLowerCase();
+    if (q.length === 0) {
+      return this.choices;
+    }
+    const result: IconChoice[] = [];
+    for (let i = 0; i < this.choices.length; i++) {
+      if (this.choices[i].search.indexOf(q) >= 0) {
+        result.push(this.choices[i]);
+      }
+    }
+    return result;
+  }
+
+  private choose(key: string): void {
+    this.draftKey = key;
+  }
+
+  private confirm(): void {
+    this.selectedKey = this.draftKey;
+    this.controller.close();
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text('选择图标')
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+      Text('手动选择后会固定显示，修改站点名称也不会改变。')
+        .fontSize(12)
+        .fontColor($r('app.color.text_tertiary'))
+        .textAlign(TextAlign.Center)
+      TextInput({ placeholder: '搜索品牌，如 X、Forgejo', text: this.query })
+        .height(40)
+        .fontSize(14)
+        .backgroundColor($r('app.color.modal_glass_tint'))
+        .fontColor($r('app.color.text_primary'))
+        .placeholderColor($r('app.color.text_quaternary'))
+        .borderRadius(10)
+        .onChange((value: string) => {
+          this.query = value;
+        })
+      Row({ space: 10 }) {
+        BrandBadgePreview({
+          issuer: this.issuer,
+          account: this.account,
+          iconKey: '',
+          diameter: 30,
+          glyph: 18
+        })
+        Text('自动识别（按站点名称匹配）')
+          .fontSize(14)
+          .fontColor($r('app.color.text_primary'))
+          .layoutWeight(1)
+        if (this.draftKey.length === 0) {
+          Text('已选')
+            .fontSize(12)
+            .fontColor($r('app.color.accent'))
+        } else if (this.selectedKey.length === 0) {
+          Text('当前')
+            .fontSize(12)
+            .fontColor($r('app.color.text_tertiary'))
+        }
+      }
+      .width('100%')
+      .padding(10)
+      .borderRadius(10)
+      .backgroundColor(this.draftKey.length === 0
+        ? $r('app.color.chip_bg')
+        : $r('app.color.modal_glass_tint'))
+      .border({
+        width: 1.5,
+        color: this.draftKey.length === 0 ? $r('app.color.accent') : $r('app.color.glass_border')
+      })
+      .onClick(() => {
+        this.choose('');
+      })
+      Grid() {
+        ForEach(this.filteredChoices(), (item: IconChoice) => {
+          GridItem() {
+            Column({ space: 4 }) {
+              Row() {
+                if (item.tint) {
+                  Image(item.icon)
+                    .width(22)
+                    .height(22)
+                    .fillColor(item.color)
+                } else {
+                  Image(item.icon)
+                    .width(22)
+                    .height(22)
+                }
+              }
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .backgroundColor($r('app.color.modal_glass_tint'))
+              .justifyContent(FlexAlign.Center)
+              Text(item.name)
+                .fontSize(11)
+                .fontColor($r('app.color.text_secondary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .textAlign(TextAlign.Center)
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
+            .borderRadius(10)
+            .backgroundColor(item.key === this.draftKey
+              ? $r('app.color.chip_bg')
+              : $r('app.color.modal_glass_tint'))
+            .border({
+              width: 1.5,
+              color: item.key === this.draftKey ? $r('app.color.accent') : $r('app.color.glass_border')
+            })
+            .onClick(() => {
+              this.choose(item.key);
+            })
+          }
+        }, (item: IconChoice) => item.key)
+      }
+      .columnsTemplate('1fr 1fr 1fr')
+      .columnsGap(8)
+      .rowsGap(8)
+      .width('100%')
+      .height(360)
+      .scrollBar(BarState.Off)
+      Row() {
+        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.text_primary'))
+          .onClick(() => {
+            this.controller.close();
+          })
+        Divider()
+          .vertical(true)
+          .strokeWidth(0.5)
+          .height(20)
+          .color($r('app.color.text_tertiary'))
+          .opacity(0.35)
+          .hitTestBehavior(HitTestMode.None)
+        Button('确定', { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .layoutWeight(1)
+          .constraintSize({ minHeight: 48 })
+          .fontColor($r('app.color.accent'))
+          .onClick(() => {
+            this.confirm();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(20)
+  }
+}
 
 @Entry
 @Component
@@ -44,6 +323,7 @@ struct EditAccount {
   @State busy: boolean = false;
   @State @Watch('onQrVisibilityChange') showQr: boolean = false;
   @State exportUri: string = '';
+  @State iconKey: string = '';
   // 全局应用锁状态：锁定时先遮蔽；后台清理会立刻收起含密钥的二维码并恢复窗口防截屏状态。
   @StorageProp('appLockLocked') @Watch('onGlobalLockChanged') appLockLocked: boolean = true;
   private lockCleanupId: number = -1;
@@ -55,7 +335,6 @@ struct EditAccount {
   private type: string = 'totp';
   private counter: number = 0;
   private sortOrder: number = 0;
-  private iconKey: string = '';
   private createdAt: number = 0;
   // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
   private pathStack: NavPathStack = new NavPathStack();
@@ -65,6 +344,20 @@ struct EditAccount {
     backgroundColor: $r('app.color.page_bg')
   };
   private titleTextModifier: TextModifier = new TextModifier();
+  private iconChoices: IconChoice[] = loadIconChoices();
+  private iconDialog: CustomDialogController = new CustomDialogController({
+    builder: IconPickerDialog({
+      selectedKey: this.iconKey,
+      issuer: this.issuer,
+      account: this.account,
+      choices: this.iconChoices
+    }),
+    alignment: DialogAlignment.Center,
+    width: dialogWidth(),
+    maskColor: '#66000000',
+    autoCancel: true,
+    systemMaterial: dialogMaterial()
+  });
 
   aboutToAppear(): void {
     try {
@@ -378,6 +671,17 @@ struct EditAccount {
   /* #endregion */
 
   /* #region UI 构建器 */
+  private iconLabel(): string {
+    if (this.iconKey.length > 0) {
+      const option: BrandOption | null = brandOptionByKey(this.iconKey);
+      if (option !== null) {
+        return '已固定：' + option.name;
+      }
+    }
+    const auto: BrandBadge | null = brandBadgeFor(this.issuer, this.account);
+    return auto !== null ? '按站点名称自动识别' : '未匹配到品牌，使用首字母头像';
+  }
+
   // 输入框上方的小标题。
   @Builder
   fieldLabel(text: string) {
@@ -413,6 +717,34 @@ struct EditAccount {
         Scroll() {
           Column({ space: 12 }) {
             Column({ space: 14 }) {
+              Column({ space: 6 }) {
+                this.fieldLabel('图标')
+                Row({ space: 12 }) {
+                  BrandBadgePreview({
+                    issuer: this.issuer,
+                    account: this.account,
+                    iconKey: this.iconKey,
+                    diameter: 36,
+                    glyph: 22
+                  })
+                  Text(this.iconLabel())
+                    .fontSize(13)
+                    .fontColor($r('app.color.text_secondary'))
+                    .layoutWeight(1)
+                  Button('选择图标')
+                    .height(34)
+                    .fontSize(13)
+                    .fontColor($r('app.color.text_primary'))
+                    .backgroundColor($r('app.color.chip_bg'))
+                    .onClick(() => {
+                      this.iconDialog.open();
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+
               Column({ space: 6 }) {
                 this.fieldLabel('站点名称')
                 TextInput({ placeholder: '例如 GitHub', text: this.issuer })

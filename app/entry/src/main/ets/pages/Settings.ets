@@ -137,7 +137,7 @@ struct BackupPasswordDialog {
         .type(InputType.Password)
         .height(44)
         .fontSize(15)
-        .backgroundColor($r('app.color.input_bg'))
+        .backgroundColor($r('app.color.modal_glass_tint'))
         .fontColor($r('app.color.text_primary'))
         .onChange((value: string) => {
           this.input = value;
@@ -237,7 +237,7 @@ struct RestoreConfirmDialog {
         }
         .width('100%')
         .padding(10)
-        .backgroundColor($r('app.color.input_bg'))
+        .backgroundColor($r('app.color.modal_glass_tint'))
         .borderRadius(10)
       }
       Row() {

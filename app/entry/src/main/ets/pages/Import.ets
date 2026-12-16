@@ -166,7 +166,7 @@ struct ImportPasswordDialog {
         .enabled(!this.submitting)
         .height(44)
         .fontSize(15)
-        .backgroundColor($r('app.color.input_bg'))
+        .backgroundColor($r('app.color.modal_glass_tint'))
         .fontColor($r('app.color.text_primary'))
         .onChange((value: string) => {
           this.input = value;

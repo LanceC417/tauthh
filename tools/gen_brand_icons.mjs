@@ -176,6 +176,15 @@ async function main() {
   lines.push('  tint: boolean;');
   lines.push('}');
   lines.push('');
+  lines.push('export interface BrandOption {');
+  lines.push('  key: string;');
+  lines.push('  name: string;');
+  lines.push('  tokens: string[];');
+  lines.push('  icon: Resource;');
+  lines.push('  color: Resource;');
+  lines.push('  tint: boolean;');
+  lines.push('}');
+  lines.push('');
   lines.push('interface BrandRule {');
   lines.push('  tokens: string[];');
   lines.push('  icon: Resource;');
@@ -189,6 +198,15 @@ async function main() {
     const tokenList = tokens.map(etsString).join(', ');
     const tint = brand.colored === true ? 'false' : 'true';
     lines.push(`  { tokens: [${tokenList}], icon: $r('app.media.ic_brand_${brand.key}'), color: $r('app.color.brand_ink_${brand.key}'), tint: ${tint} },`);
+  }
+  lines.push('];');
+  lines.push('');
+  lines.push('const BRAND_OPTIONS: BrandOption[] = [');
+  for (const brand of config) {
+    const tokens = [...new Set(brand.tokens.map(compactToken).filter((t) => t.length > 0))];
+    const tokenList = tokens.map(etsString).join(', ');
+    const tint = brand.colored === true ? 'false' : 'true';
+    lines.push(`  { key: ${etsString(brand.key)}, name: ${etsString(brand.name)}, tokens: [${tokenList}], icon: $r('app.media.ic_brand_${brand.key}'), color: $r('app.color.brand_ink_${brand.key}'), tint: ${tint} },`);
   }
   lines.push('];');
   lines.push('');
@@ -211,7 +229,9 @@ async function main() {
   lines.push('  for (let i = 0; i < BRAND_RULES.length; i++) {');
   lines.push('    const rule: BrandRule = BRAND_RULES[i];');
   lines.push('    for (let j = 0; j < rule.tokens.length; j++) {');
-  lines.push('      if (hay.indexOf(rule.tokens[j]) >= 0) {');
+  lines.push('      const token: string = rule.tokens[j];');
+  lines.push('      const matched: boolean = token.length === 1 ? hay === token : hay.indexOf(token) >= 0;');
+  lines.push('      if (matched) {');
   lines.push('        const badge: BrandBadge = { icon: rule.icon, color: rule.color, tint: rule.tint };');
   lines.push('        return badge;');
   lines.push('      }');
@@ -227,6 +247,33 @@ async function main() {
   lines.push('    return byIssuer;');
   lines.push('  }');
   lines.push('  return matchBrandRule(compactBrandText(account));');
+  lines.push('}');
+  lines.push('');
+  lines.push('export function brandOptions(): BrandOption[] {');
+  lines.push('  return BRAND_OPTIONS;');
+  lines.push('}');
+  lines.push('');
+  lines.push('export function brandOptionByKey(key: string): BrandOption | null {');
+  lines.push('  const wanted: string = key.trim().toLowerCase();');
+  lines.push('  if (wanted.length === 0) {');
+  lines.push('    return null;');
+  lines.push('  }');
+  lines.push('  for (let i = 0; i < BRAND_OPTIONS.length; i++) {');
+  lines.push('    if (BRAND_OPTIONS[i].key === wanted) {');
+  lines.push('      return BRAND_OPTIONS[i];');
+  lines.push('    }');
+  lines.push('  }');
+  lines.push('  return null;');
+  lines.push('}');
+  lines.push('');
+  lines.push('/** 按手动选择的 iconKey 精确取图标；未选择或已失效时返回 null，由调用方回退自动识别。 */');
+  lines.push('export function brandBadgeByKey(key: string): BrandBadge | null {');
+  lines.push('  const option: BrandOption | null = brandOptionByKey(key);');
+  lines.push('  if (option === null) {');
+  lines.push('    return null;');
+  lines.push('  }');
+  lines.push('  const badge: BrandBadge = { icon: option.icon, color: option.color, tint: option.tint };');
+  lines.push('  return badge;');
   lines.push('}');
   lines.push('');
   fs.writeFileSync(OUT_ETS, lines.join('\n'));

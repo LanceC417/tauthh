@@ -126,6 +126,11 @@ export function reduceAppLock(state: AppLockState, event: AppLockEvent): AppLock
         'locked', 0, 0, false);
     }
     case 'background': {
+      if (!state.enabled) {
+        // 未启用应用锁：普通应用行为，进入后台不锁定、不推进 generation。
+        return buildState(false, 'unlocked', state.generation, state.phaseBeforeSystemFlow,
+          state.systemFlowDepth, state.systemFlowStartedAt, true);
+      }
       if (state.systemFlowDepth > 0) {
         // 系统流程窗口内（例如系统相机 / 文件选择器 / 认证弹窗顶起）：只标记后台，不强制锁定。
         return buildState(state.enabled, state.phase, state.generation, state.phaseBeforeSystemFlow,
@@ -183,6 +188,9 @@ export function reduceAppLock(state: AppLockState, event: AppLockEvent): AppLock
       if (depth > 0) {
         return buildState(state.enabled, state.phase, state.generation, state.phaseBeforeSystemFlow,
           depth, state.systemFlowStartedAt, state.backgrounded);
+      }
+      if (!state.enabled) {
+        return buildState(false, 'unlocked', state.generation, 'locked', 0, 0, state.backgrounded);
       }
       if (state.backgrounded) {
         // 系统流程结束时仍在后台：按正常后台规则锁定。
