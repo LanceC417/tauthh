@@ -1,0 +1,180 @@
+{
+  "generatedAt": "2026-12-09T07:20:56.036Z",
+  "node": "v24.14.1",
+  "openssl": "3.5.5",
+  "fixtureDir": "/Users/linksc/Desktop/Linksc/Code/AuthyH/research/migration-formats/2fas-bitwarden/fixtures",
+  "twoFas": {
+    "schemaVersionsSupported": [
+      1,
+      3,
+      4
+    ],
+    "schemaVersionsRejected": [
+      5
+    ],
+    "schemaVersionUnverified": [
+      2
+    ],
+    "kdf": {
+      "name": "PBKDF2-HMAC-SHA256",
+      "iterations": 10000,
+      "keyBytes": 32
+    },
+    "cipher": {
+      "name": "AES-256-GCM",
+      "ivBytes": 12,
+      "tagBytes": 16,
+      "layout": "base64(ct||tag):base64(salt):base64(iv)"
+    },
+    "saltBytesObserved": {
+      "android": 256,
+      "ios": 32
+    },
+    "referenceLength": 256
+  },
+  "bitwarden": {
+    "encryptedExportsSupported": false,
+    "jsonPrimary": true,
+    "csvFallback": true
+  },
+  "results": [
+    {
+      "group": "2FAS/明文",
+      "name": "v4：顶层字段齐全，4 条 service 按策略分类",
+      "ok": true,
+      "detail": "importable=2 unsupported=2"
+    },
+    {
+      "group": "2FAS/明文",
+      "name": "v3：与 v4 同构，可复用同一解析器",
+      "ok": true,
+      "detail": "schemaVersion=3，importable=2"
+    },
+    {
+      "group": "2FAS/明文",
+      "name": "v1：legacy type/brand 字段可解析（best-effort）",
+      "ok": true,
+      "detail": "v1 importable=2（icon.brand 被忽略）"
+    },
+    {
+      "group": "2FAS/版本矩阵",
+      "name": "schema 2：按 v1 形状 best-effort 解析，标注未验证",
+      "ok": true,
+      "detail": "schema2 按 v1 形状解析成功，官方无公开 v2 模型（未验证）"
+    },
+    {
+      "group": "2FAS/版本矩阵",
+      "name": "schema 5：明确拒绝，避免误读新字段",
+      "ok": true,
+      "detail": "不支持的较新 schemaVersion: 5（当前支持 1/3/4）"
+    },
+    {
+      "group": "2FAS/边界",
+      "name": "缺 secret：该条跳过，其余仍可导入",
+      "ok": true,
+      "detail": "skipped=1 importable=1"
+    },
+    {
+      "group": "2FAS/边界",
+      "name": "未知算法 MD5：跳过并给出原因（不静默降级）",
+      "ok": true,
+      "detail": "未知算法 MD5"
+    },
+    {
+      "group": "2FAS/边界",
+      "name": "重复 secret：大写归一后去重",
+      "ok": true,
+      "detail": "2 条归一后 1 个唯一 secret"
+    },
+    {
+      "group": "2FAS/加密",
+      "name": "encrypted-v4：PBKDF2-SHA256(10000/32B)+AES-256-GCM 可离线解密",
+      "ok": true,
+      "detail": "payload=1011B salt=256B iv=12/12B"
+    },
+    {
+      "group": "2FAS/加密",
+      "name": "加密备份解密结果与明文 v4 夹具一致",
+      "ok": true,
+      "detail": "2 条服务逐字段一致"
+    },
+    {
+      "group": "2FAS/加密",
+      "name": "错误密码：reference 校验失败",
+      "ok": true,
+      "detail": "Unsupported state or unable to authenticate data"
+    },
+    {
+      "group": "2FAS/加密",
+      "name": "篡改密文：GCM 认证失败",
+      "ok": true,
+      "detail": "Unsupported state or unable to authenticate data"
+    },
+    {
+      "group": "2FAS/加密",
+      "name": "DataEncrypted 结构错误：段数不为 3 时明确报错",
+      "ok": true,
+      "detail": "DataEncrypted 必须是 base64(data):base64(salt):base64(iv) 三段，实际 2 段"
+    },
+    {
+      "group": "Bitwarden/JSON",
+      "name": "独立 App 导出：encrypted=false + items[].login.totp",
+      "ok": true,
+      "detail": "importable=4 unsupported=1 skipped=2"
+    },
+    {
+      "group": "Bitwarden/JSON",
+      "name": "login.username 等额外字段被容忍",
+      "ok": true,
+      "detail": "username 不影响 TOTP 解析"
+    },
+    {
+      "group": "Bitwarden/JSON",
+      "name": "密码库导出（含 folders/collections/uris）可识别且走同一解析",
+      "ok": true,
+      "detail": "isPasswordManager=true importable=1"
+    },
+    {
+      "group": "Bitwarden/JSON",
+      "name": "encrypted=true：明确不支持",
+      "ok": true,
+      "detail": "Bitwarden 导出已加密（encrypted=true），独立 App 导出不产生加密文件，无法离线导入"
+    },
+    {
+      "group": "Bitwarden/CSV",
+      "name": "官方 11 列表头：按 login_totp 列解析",
+      "ok": true,
+      "detail": "importable=2 skipped=1"
+    },
+    {
+      "group": "Bitwarden/CSV",
+      "name": "Android 6 列表头 + 9 值行：容忍多余列",
+      "ok": true,
+      "detail": "importable=2 unsupported=1 extraColumns=3"
+    },
+    {
+      "group": "TOTP/RFC6238",
+      "name": "SHA1/SHA256/SHA512 RFC 向量（8 位）",
+      "ok": true,
+      "detail": "18/18 向量通过"
+    },
+    {
+      "group": "TOTP/Base32",
+      "name": "Base32 边界：小写/填充/空格可接受，非法字符与截断长度拒绝",
+      "ok": true,
+      "detail": "小写/填充容忍，非法字符拒绝"
+    },
+    {
+      "group": "边界/文件",
+      "name": "2FAS 100MB 文件上限与 AuthyH 1MB 文本上限的差异",
+      "ok": true,
+      "detail": "2FAS=100MB, AuthyH 文本=1MB, IMPORT_MAX_ITEMS=1000（需按文件导入单独放宽）"
+    },
+    {
+      "group": "夹具",
+      "name": "夹具清单完整且无真实凭据（仅 RFC/公开示例 secret）",
+      "ok": true,
+      "detail": "14 个夹具，secret 均为公开示例"
+    }
+  ]
+}

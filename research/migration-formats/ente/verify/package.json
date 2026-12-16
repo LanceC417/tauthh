@@ -1,0 +1,20 @@
+{
+  "name": "ente-export-verify",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reference implementation and fixtures for the Ente Auth encrypted export format (version 1)",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node verify.mjs",
+    "vectors": "node test-vectors.mjs",
+    "generate": "node generate-sample.mjs",
+    "rust": "node verify.mjs && cargo run --manifest-path rust-verifier/Cargo.toml -- decrypt sample.encrypted.json ente-export-demo-password"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.0"
+  }
+}

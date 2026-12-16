@@ -1,0 +1,1001 @@
+/**
+ * Ente Auth 加密导出的离线解密（纯 TypeScript，无系统加密依赖）。
+ *
+ * 格式（Ente Auth / ente-io cates，加密导出 v1）：
+ *   JSON { version:1, kdfParams:{ memLimit, opsLimit, salt(base64 16B) },
+ *          encryptedData(base64 = 1B tag || ciphertext || 16B MAC),
+ *          encryptionNonce(base64 24B secretstream header) }
+ *   KDF: Argon2id v1.3, p=1, m=memLimit/1024 个 1KiB 块, t=opsLimit, dkLen=32
+ *   Cipher: libsodium crypto_secretstream_xchacha20poly1305，单条消息（TAG_FINAL=3；
+ *           兼容 2025-11 之前没有 final tag 的旧文件 tag=0）。
+ *
+ * 这里只实现“解密导入”所需的方向：Argon2id（BLAKE2b+H'）、HChaCha20/ChaCha20、
+ * Poly1305、secretstream 解帧。实现对照官方 phc-winner-argon2 源码与
+ * research/migration-formats/ente/verify/ 的参考实现（后者已用 Ente 官方 Rust crate 交叉验证）。
+ *
+ * 校验入口在设备上仍需真正跑一次（研究材料见 docs/v0.5.6-迁移适配方案.md）。
+ */
+
+export const ENTE_EXPORT_VERSION: number = 1;
+export const ENTE_MIN_MEM_LIMIT: number = 8192; // 8 KiB，格式下限
+export const ENTE_FORMAT_MAX_MEM_LIMIT: number = 4 * 1073741824; // 4 GiB，格式上限
+export const ENTE_FORMAT_MAX_WORK: number = 16 * 1073741824; // memLimit*opsLimit 上限
+export const ENTE_MAX_FILE_BYTES: number = 4 * 1024 * 1024;
+export const ENTE_MAX_PLAINTEXT_BYTES: number = 1048576;
+export const ENTE_MAX_OPS_LIMIT: number = 16;
+export const ENTE_MAX_MEM_LIMIT: number = 268435456; // 本机纯 TS 实现支持到 256 MiB
+export const ENTE_MAX_WORK: number = ENTE_MAX_MEM_LIMIT * ENTE_MAX_OPS_LIMIT;
+export const ENTE_SALT_BYTES: number = 16;
+export const ENTE_HEADER_BYTES: number = 24;
+export const ENTE_TAG_BYTES: number = 17; // 1B tag + 16B Poly1305
+export const ENTE_KEY_BYTES: number = 32;
+const TAG_FINAL: number = 3;
+
+export interface EnteKdfInfo {
+  memLimit: number;
+  opsLimit: number;
+  memLimitMiB: number;
+}
+
+export interface EnteFileInfo {
+  version: number;
+  kdf: EnteKdfInfo;
+  saltLength: number;
+  headerLength: number;
+  ciphertextLength: number;
+  supported: boolean;
+  reason: string;
+}
+
+export interface EnteDecryptResult {
+  plaintext: Uint8Array;
+  text: string;
+  tag: number;
+  kdf: EnteKdfInfo;
+}
+
+/* #region 字节工具 */
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  let total: number = 0;
+  for (let i = 0; i < parts.length; i++) {
+    total += parts[i].length;
+  }
+  const out: Uint8Array = new Uint8Array(total);
+  let offset: number = 0;
+  for (let i = 0; i < parts.length; i++) {
+    out.set(parts[i], offset);
+    offset += parts[i].length;
+  }
+  return out;
+}
+
+function readU32LE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) |
+    (bytes[offset + 3] << 24)) >>> 0;
+}
+
+function writeU32LE(bytes: Uint8Array, offset: number, value: number): void {
+  bytes[offset] = value & 0xff;
+  bytes[offset + 1] = (value >>> 8) & 0xff;
+  bytes[offset + 2] = (value >>> 16) & 0xff;
+  bytes[offset + 3] = (value >>> 24) & 0xff;
+}
+
+function le32(value: number): Uint8Array {
+  const out: Uint8Array = new Uint8Array(4);
+  writeU32LE(out, 0, value);
+  return out;
+}
+
+function le64(value: number): Uint8Array {
+  const out: Uint8Array = new Uint8Array(8);
+  const lo: number = value >>> 0;
+  const hi: number = Math.floor(value / 4294967296) >>> 0;
+  writeU32LE(out, 0, lo);
+  writeU32LE(out, 4, hi);
+  return out;
+}
+
+function toU32LE(value: number): number {
+  return value >>> 0;
+}
+
+/** 32×32→64 位无符号乘法，结果写入模块级 MUL_LO/MUL_HI（避免热循环里分配对象）。 */
+let MUL_LO: number = 0;
+let MUL_HI: number = 0;
+
+function mul32ToGlobal(a: number, b: number): void {
+  const a0: number = a & 0xffff;
+  const a1: number = a >>> 16;
+  const b0: number = b & 0xffff;
+  const b1: number = b >>> 16;
+  const p00: number = a0 * b0;
+  const p01: number = a0 * b1;
+  const p10: number = a1 * b0;
+  const p11: number = a1 * b1;
+  const mid: number = (p00 >>> 16) + (p01 & 0xffff) + (p10 & 0xffff);
+  MUL_LO = (((mid & 0xffff) << 16) | (p00 & 0xffff)) >>> 0;
+  MUL_HI = (p11 + (p01 >>> 16) + (p10 >>> 16) + (mid >>> 16)) >>> 0;
+}
+
+const BASE64_ALPHABET: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function base64DecodeStrict(text: string): Uint8Array {
+  const value: string = text.trim();
+  if (value.length === 0) {
+    return new Uint8Array(0);
+  }
+  if (value.length % 4 !== 0) {
+    throw new Error('base64 内容长度不合法');
+  }
+  let pad: number = 0;
+  if (value.charAt(value.length - 1) === '=') {
+    pad = 1;
+    if (value.charAt(value.length - 2) === '=') {
+      pad = 2;
+    }
+  }
+  const out: Uint8Array = new Uint8Array(value.length / 4 * 3 - pad);
+  let pos: number = 0;
+  for (let i = 0; i < value.length; i += 4) {
+    const c0: number = BASE64_ALPHABET.indexOf(value.charAt(i));
+    const c1: number = BASE64_ALPHABET.indexOf(value.charAt(i + 1));
+    const isPad2: boolean = value.charAt(i + 2) === '=';
+    const isPad3: boolean = value.charAt(i + 3) === '=';
+    const c2: number = isPad2 ? 0 : BASE64_ALPHABET.indexOf(value.charAt(i + 2));
+    const c3: number = isPad3 ? 0 : BASE64_ALPHABET.indexOf(value.charAt(i + 3));
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
+      throw new Error('base64 内容包含非法字符');
+    }
+    if ((isPad2 && !isPad3) || (!isPad2 && isPad3 && i + 4 < value.length)) {
+      throw new Error('base64 填充位置不合法');
+    }
+    const triple: number = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (pos < out.length) {
+      out[pos++] = (triple >>> 16) & 0xff;
+    }
+    if (pos < out.length) {
+      out[pos++] = (triple >>> 8) & 0xff;
+    }
+    if (pos < out.length) {
+      out[pos++] = triple & 0xff;
+    }
+  }
+  return out;
+}
+
+function decodeUtf8Strict(bytes: Uint8Array): string {
+  let out: string = '';
+  let i: number = 0;
+  while (i < bytes.length) {
+    const b0: number = bytes[i++];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      continue;
+    }
+    let extra: number = 0;
+    let code: number = 0;
+    let minCode: number = 0;
+    if ((b0 & 0xe0) === 0xc0) {
+      extra = 1;
+      code = b0 & 0x1f;
+      minCode = 0x80;
+    } else if ((b0 & 0xf0) === 0xe0) {
+      extra = 2;
+      code = b0 & 0x0f;
+      minCode = 0x800;
+    } else if ((b0 & 0xf8) === 0xf0) {
+      extra = 3;
+      code = b0 & 0x07;
+      minCode = 0x10000;
+    } else {
+      throw new Error('备份明文不是有效的 UTF-8 文本');
+    }
+    if (i + extra > bytes.length) {
+      throw new Error('备份明文不是有效的 UTF-8 文本');
+    }
+    for (let k = 0; k < extra; k++) {
+      const bk: number = bytes[i++];
+      if ((bk & 0xc0) !== 0x80) {
+        throw new Error('备份明文不是有效的 UTF-8 文本');
+      }
+      code = (code << 6) | (bk & 0x3f);
+    }
+    if (code < minCode || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+      throw new Error('备份明文不是有效的 UTF-8 文本');
+    }
+    if (code <= 0xffff) {
+      out += String.fromCharCode(code);
+    } else {
+      const v: number = code - 0x10000;
+      out += String.fromCharCode(0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff));
+    }
+  }
+  return out;
+}
+
+/* #endregion */
+
+/* #region BLAKE2b */
+
+// BLAKE2b 只在 Argon2 的 H0/首块/收尾使用（不在热循环里），用 BigInt 保证 64 位运算正确性。
+const BIG_MASK64: bigint = (1n << 64n) - 1n;
+const BIG_IV: bigint[] = [
+  0x6a09e667f3bcc908n, 0xbb67ae8584caa73bn, 0x3c6ef372fe94f82bn, 0xa54ff53a5f1d36f1n,
+  0x510e527fade682d1n, 0x9b05688c2b3e6c1fn, 0x1f83d9abfb41bd6bn, 0x5be0cd19137e2179n
+];
+const BIG_SIGMA: number[][] = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+  [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+  [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+  [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+  [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+  [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+  [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+  [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+  [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3]
+];
+
+function bigRotr64(value: bigint, n: number): bigint {
+  const shift: bigint = BigInt(n);
+  return ((value >> shift) | (value << (64n - shift))) & BIG_MASK64;
+}
+
+function bigAdd(a: bigint, b: bigint): bigint {
+  return (a + b) & BIG_MASK64;
+}
+
+function bigG(v: bigint[], a: number, b: number, c: number, d: number, mx: bigint, my: bigint): void {
+  v[a] = bigAdd(bigAdd(v[a], v[b]), mx);
+  v[d] = bigRotr64(v[d] ^ v[a], 32);
+  v[c] = bigAdd(v[c], v[d]);
+  v[b] = bigRotr64(v[b] ^ v[c], 24);
+  v[a] = bigAdd(bigAdd(v[a], v[b]), my);
+  v[d] = bigRotr64(v[d] ^ v[a], 16);
+  v[c] = bigAdd(v[c], v[d]);
+  v[b] = bigRotr64(v[b] ^ v[c], 63);
+}
+
+function bigReadU64LE(bytes: Uint8Array, offset: number): bigint {
+  let value: bigint = 0n;
+  for (let i = 7; i >= 0; i--) {
+    value = (value << 8n) | BigInt(bytes[offset + i]);
+  }
+  return value;
+}
+
+function bigWriteU64LE(out: Uint8Array, offset: number, value: bigint): void {
+  let v: bigint = value;
+  for (let i = 0; i < 8; i++) {
+    out[offset + i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+}
+
+function bigCompress(h: bigint[], block: Uint8Array, counter: bigint, last: boolean): void {
+  const m: bigint[] = [];
+  for (let i = 0; i < 16; i++) {
+    m.push(bigReadU64LE(block, 8 * i));
+  }
+  const v: bigint[] = [];
+  for (let i = 0; i < 8; i++) {
+    v.push(h[i]);
+  }
+  for (let i = 0; i < 8; i++) {
+    v.push(BIG_IV[i]);
+  }
+  v[12] = v[12] ^ counter;
+  if (last) {
+    v[14] = v[14] ^ BIG_MASK64;
+  }
+  for (let r = 0; r < 12; r++) {
+    const s: number[] = BIG_SIGMA[r];
+    bigG(v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+    bigG(v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+    bigG(v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+    bigG(v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+    bigG(v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+    bigG(v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+    bigG(v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+    bigG(v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+  }
+  for (let i = 0; i < 8; i++) {
+    h[i] = h[i] ^ v[i] ^ v[i + 8];
+  }
+}
+
+/** BLAKE2b（无密钥）任意输出长度 1..64。 */
+export function blake2bHash(input: Uint8Array, outLen: number): Uint8Array {
+  if (outLen < 1 || outLen > 64) {
+    throw new Error('BLAKE2b 输出长度不合法');
+  }
+  const h: bigint[] = BIG_IV.slice();
+  h[0] = h[0] ^ (0x01010000n ^ BigInt(outLen));
+  let counter: bigint = 0n;
+  const block: Uint8Array = new Uint8Array(128);
+  let offset: number = 0;
+  while (input.length - offset > 128) {
+    block.set(input.subarray(offset, offset + 128));
+    counter += 128n;
+    bigCompress(h, block, counter, false);
+    offset += 128;
+  }
+  const remaining: number = input.length - offset;
+  block.fill(0);
+  block.set(input.subarray(offset));
+  counter += BigInt(remaining);
+  bigCompress(h, block, counter, true);
+  const out: Uint8Array = new Uint8Array(outLen);
+  for (let i = 0; i < 8; i++) {
+    bigWriteU64LE(out, 8 * i, h[i]);
+  }
+  return out.subarray(0, outLen);
+}
+
+/** Argon2 的 H'（blake2b_long）：变长输出。 */
+export function blake2bLong(outLen: number, input: Uint8Array): Uint8Array {
+  const prefixed: Uint8Array = concatBytes([le32(outLen), input]);
+  if (outLen <= 64) {
+    return blake2bHash(prefixed, outLen);
+  }
+  const out: Uint8Array = new Uint8Array(outLen);
+  let v: Uint8Array = blake2bHash(prefixed, 64);
+  out.set(v.subarray(0, 32), 0);
+  let pos: number = 32;
+  while (outLen - pos > 64) {
+    v = blake2bHash(v, 64);
+    out.set(v.subarray(0, 32), pos);
+    pos += 32;
+  }
+  const last: Uint8Array = blake2bHash(v, outLen - pos);
+  out.set(last, pos);
+  return out;
+}
+
+/* #endregion */
+
+/* #region Argon2id */
+
+const ARGON2_VERSION: number = 0x13;
+const ARGON2_TYPE_ID: number = 2;
+const ARGON2_SYNC_POINTS: number = 4;
+const ARGON2_BLOCK_WORDS: number = 128; // 64-bit words per 1KiB block
+const ARGON2_BLOCK_U32: number = 256;
+
+let ARGON2_ROW_INDEXES: number[][] = [];
+let ARGON2_COL_INDEXES: number[][] = [];
+function buildArgon2Indexes(): void {
+  if (ARGON2_ROW_INDEXES.length > 0) {
+    return;
+  }
+  for (let i = 0; i < 8; i++) {
+    const row: number[] = [];
+    for (let j = 0; j < 16; j++) {
+      row.push(16 * i + j);
+    }
+    ARGON2_ROW_INDEXES.push(row);
+  }
+  for (let i = 0; i < 8; i++) {
+    const col: number[] = [];
+    for (let j = 0; j < 8; j++) {
+      col.push(2 * i + 16 * j);
+      col.push(2 * i + 16 * j + 1);
+    }
+    ARGON2_COL_INDEXES.push(col);
+  }
+}
+
+function a2BlaMka(x: Uint32Array, dst: number, src: number): void {
+  const dlo: number = x[2 * dst];
+  const dhi: number = x[2 * dst + 1];
+  const slo: number = x[2 * src];
+  const shi: number = x[2 * src + 1];
+  mul32ToGlobal(dlo, slo);
+  const dblLo: number = (MUL_LO << 1) >>> 0;
+  const dblHi: number = (((MUL_HI << 1) | (MUL_LO >>> 31))) >>> 0;
+  const lo1: number = dlo + slo;
+  const c1: number = lo1 > 0xffffffff ? 1 : 0;
+  const hi1: number = dhi + shi + c1;
+  const lo1Low: number = lo1 >>> 0;
+  const lo2: number = lo1Low + dblLo;
+  const c3: number = lo2 > 0xffffffff ? 1 : 0;
+  const hi2: number = hi1 + dblHi + c3;
+  x[2 * dst] = lo2 >>> 0;
+  x[2 * dst + 1] = hi2 >>> 0;
+}
+
+function a2RotrXor(x: Uint32Array, dst: number, src: number, n: number): void {
+  const lo: number = x[2 * dst] ^ x[2 * src];
+  const hi: number = x[2 * dst + 1] ^ x[2 * src + 1];
+  let nlo: number = 0;
+  let nhi: number = 0;
+  if (n < 32) {
+    nlo = ((lo >>> n) | (hi << (32 - n))) >>> 0;
+    nhi = ((hi >>> n) | (lo << (32 - n))) >>> 0;
+  } else if (n === 32) {
+    nlo = hi;
+    nhi = lo;
+  } else {
+    const m: number = n - 32;
+    nlo = ((hi >>> m) | (lo << (32 - m))) >>> 0;
+    nhi = ((lo >>> m) | (hi << (32 - m))) >>> 0;
+  }
+  x[2 * dst] = nlo;
+  x[2 * dst + 1] = nhi;
+}
+
+function a2G(x: Uint32Array, a: number, b: number, c: number, d: number): void {
+  a2BlaMka(x, a, b);
+  a2RotrXor(x, d, a, 32);
+  a2BlaMka(x, c, d);
+  a2RotrXor(x, b, c, 24);
+  a2BlaMka(x, a, b);
+  a2RotrXor(x, d, a, 16);
+  a2BlaMka(x, c, d);
+  a2RotrXor(x, b, c, 63);
+}
+
+function argon2Round(x: Uint32Array, idx: number[]): void {
+  a2G(x, idx[0], idx[4], idx[8], idx[12]);
+  a2G(x, idx[1], idx[5], idx[9], idx[13]);
+  a2G(x, idx[2], idx[6], idx[10], idx[14]);
+  a2G(x, idx[3], idx[7], idx[11], idx[15]);
+  a2G(x, idx[0], idx[5], idx[10], idx[15]);
+  a2G(x, idx[1], idx[6], idx[11], idx[12]);
+  a2G(x, idx[2], idx[7], idx[8], idx[13]);
+  a2G(x, idx[3], idx[4], idx[9], idx[14]);
+}
+
+function argon2Permute(block: Uint32Array): void {
+  for (let i = 0; i < 8; i++) {
+    argon2Round(block, ARGON2_ROW_INDEXES[i]);
+  }
+  for (let i = 0; i < 8; i++) {
+    argon2Round(block, ARGON2_COL_INDEXES[i]);
+  }
+}
+
+function argon2FillBlock(prev: Uint32Array, ref: Uint32Array, next: Uint32Array, withXor: boolean,
+  scratchR: Uint32Array, scratchZ: Uint32Array): void {
+  for (let i = 0; i < ARGON2_BLOCK_U32; i++) {
+    const value: number = (prev[i] ^ ref[i]) >>> 0;
+    scratchR[i] = value;
+    scratchZ[i] = value;
+  }
+  argon2Permute(scratchZ);
+  if (withXor) {
+    for (let i = 0; i < ARGON2_BLOCK_U32; i++) {
+      next[i] = (next[i] ^ scratchR[i] ^ scratchZ[i]) >>> 0;
+    }
+  } else {
+    for (let i = 0; i < ARGON2_BLOCK_U32; i++) {
+      next[i] = (scratchR[i] ^ scratchZ[i]) >>> 0;
+    }
+  }
+}
+
+function argon2IndexAlpha(pass: number, slice: number, index: number, pseudoRand: number,
+  laneLength: number, segmentLength: number): number {
+  let refArea: number;
+  if (pass === 0) {
+    if (slice === 0) {
+      refArea = index - 1;
+    } else {
+      refArea = slice * segmentLength + index - 1;
+    }
+  } else {
+    refArea = laneLength - segmentLength + index - 1;
+  }
+  let relative: number = pseudoRand >>> 0;
+  mul32ToGlobal(relative, relative);
+  let rel: number = MUL_HI;
+  mul32ToGlobal(refArea, rel);
+  rel = (refArea - 1 - MUL_HI) >>> 0;
+  let start: number = 0;
+  if (pass !== 0) {
+    start = slice === ARGON2_SYNC_POINTS - 1 ? 0 : (slice + 1) * segmentLength;
+  }
+  return (start + rel) % laneLength;
+}
+
+const ARGON2_MIN_MEM_KI_B: number = 8;
+
+/**
+ * Argon2id v1.3（p=1）。memLimit 单位字节；内部按 memLimit/1024 个 1KiB 块。
+ * 返回 outLen 字节（Ente 用 32）。
+ */
+export function argon2id(password: Uint8Array, salt: Uint8Array, memLimit: number, opsLimit: number,
+  outLen: number = ENTE_KEY_BYTES): Uint8Array {
+  buildArgon2Indexes();
+  if (!Number.isInteger(memLimit) || memLimit < ENTE_MIN_MEM_LIMIT || memLimit % 1024 !== 0) {
+    throw new Error('Argon2 内存参数不合法');
+  }
+  if (!Number.isInteger(opsLimit) || opsLimit < 1) {
+    throw new Error('Argon2 迭代次数不合法');
+  }
+  const memKiB: number = memLimit / 1024;
+  if (memKiB < ARGON2_MIN_MEM_KI_B) {
+    throw new Error('Argon2 内存参数过小');
+  }
+  const laneCount: number = 1;
+  const laneLength: number = Math.floor(memKiB / 4) * 4;
+  const segmentLength: number = laneLength / ARGON2_SYNC_POINTS;
+  const memBlocks: number = laneLength * laneCount;
+
+  // H0
+  const h0Input: Uint8Array = concatBytes([
+    le32(laneCount), le32(outLen), le32(memKiB), le32(opsLimit),
+    le32(ARGON2_VERSION), le32(ARGON2_TYPE_ID),
+    le32(password.length), password,
+    le32(salt.length), salt,
+    le32(0), le32(0)
+  ]);
+  const h0: Uint8Array = blake2bHash(h0Input, 64);
+
+  // 分配内存（1KiB 块）
+  let memory: Uint8Array;
+  try {
+    memory = new Uint8Array(memBlocks * 1024);
+  } catch (err) {
+    throw new Error('内存不足，无法离线解密该 Ente 备份（约需 ' +
+      Math.ceil(memBlocks * 1024 / 1048576) + ' MiB）');
+  }
+
+  // 前两个块
+  for (let lane = 0; lane < laneCount; lane++) {
+    const seed: Uint8Array = new Uint8Array(72);
+    seed.set(h0.subarray(0, 64), 0);
+    for (let which = 0; which < 2; which++) {
+      writeU32LE(seed, 64, which);
+      writeU32LE(seed, 68, lane);
+      const block: Uint8Array = blake2bLong(1024, seed);
+      memory.set(block, (lane * laneLength + which) * 1024);
+    }
+  }
+
+  // 预建块视图，避免每个块都创建 Uint32Array / 复制 1KiB。
+  const blockViews: Uint32Array[] = [];
+  for (let i = 0; i < memBlocks; i++) {
+    blockViews.push(new Uint32Array(memory.buffer, i * 1024, ARGON2_BLOCK_U32));
+  }
+  const scratchR: Uint32Array = new Uint32Array(ARGON2_BLOCK_U32);
+  const scratchZ: Uint32Array = new Uint32Array(ARGON2_BLOCK_U32);
+
+  for (let pass = 0; pass < opsLimit; pass++) {
+    for (let slice = 0; slice < ARGON2_SYNC_POINTS; slice++) {
+      const startIndex: number = (pass === 0 && slice === 0) ? 2 : 0;
+      for (let index = startIndex; index < segmentLength; index++) {
+        const currOffset: number = slice * segmentLength + index;
+        const prevOffset: number = currOffset === 0 ? laneLength - 1 : currOffset - 1;
+        const prevBlock: Uint32Array = blockViews[prevOffset];
+        const refIndex: number = argon2IndexAlpha(pass, slice, index, prevBlock[0], laneLength, segmentLength);
+        argon2FillBlock(prevBlock, blockViews[refIndex], blockViews[currOffset], pass > 0, scratchR, scratchZ);
+      }
+    }
+  }
+
+  // 最后一个块 → blake2b_long
+  const lastBlock: Uint8Array = memory.subarray((memBlocks - 1) * 1024, memBlocks * 1024);
+  return blake2bLong(outLen, lastBlock);
+}
+
+/* #endregion */
+
+/* #region ChaCha20 / HChaCha20 */
+
+const CHACHA_SIGMA: Uint32Array = Uint32Array.from([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
+
+function rotl32(value: number, n: number): number {
+  return ((value << n) | (value >>> (32 - n))) >>> 0;
+}
+
+function quarterRound(x: Uint32Array, a: number, b: number, c: number, d: number): void {
+  x[a] = (x[a] + x[b]) >>> 0;
+  x[d] = rotl32(x[d] ^ x[a], 16);
+  x[c] = (x[c] + x[d]) >>> 0;
+  x[b] = rotl32(x[b] ^ x[c], 12);
+  x[a] = (x[a] + x[b]) >>> 0;
+  x[d] = rotl32(x[d] ^ x[a], 8);
+  x[c] = (x[c] + x[d]) >>> 0;
+  x[b] = rotl32(x[b] ^ x[c], 7);
+}
+
+function chachaDoubleRounds(x: Uint32Array): void {
+  for (let i = 0; i < 10; i++) {
+    quarterRound(x, 0, 4, 8, 12);
+    quarterRound(x, 1, 5, 9, 13);
+    quarterRound(x, 2, 6, 10, 14);
+    quarterRound(x, 3, 7, 11, 15);
+    quarterRound(x, 0, 5, 10, 15);
+    quarterRound(x, 1, 6, 11, 12);
+    quarterRound(x, 2, 7, 8, 13);
+    quarterRound(x, 3, 4, 9, 14);
+  }
+}
+
+function wordsToBytesLE(words: Uint32Array): Uint8Array {
+  const out: Uint8Array = new Uint8Array(words.length * 4);
+  for (let i = 0; i < words.length; i++) {
+    writeU32LE(out, 4 * i, words[i]);
+  }
+  return out;
+}
+
+/** ChaCha20-IETF 单块（64B），state = sigma | key | counter | nonce12。 */
+export function chacha20Block(key: Uint8Array, counter: number, nonce12: Uint8Array): Uint8Array {
+  const state: Uint32Array = new Uint32Array(16);
+  state.set(CHACHA_SIGMA, 0);
+  for (let i = 0; i < 8; i++) {
+    state[4 + i] = readU32LE(key, 4 * i);
+  }
+  state[12] = counter >>> 0;
+  for (let i = 0; i < 3; i++) {
+    state[13 + i] = readU32LE(nonce12, 4 * i);
+  }
+  const x: Uint32Array = state.slice();
+  chachaDoubleRounds(x);
+  for (let i = 0; i < 16; i++) {
+    x[i] = (x[i] + state[i]) >>> 0;
+  }
+  return wordsToBytesLE(x);
+}
+
+/** HChaCha20：16B 输入 nonce → 32B 子密钥（无 feed-forward）。 */
+export function hchacha20(key: Uint8Array, nonce16: Uint8Array): Uint8Array {
+  const state: Uint32Array = new Uint32Array(16);
+  state.set(CHACHA_SIGMA, 0);
+  for (let i = 0; i < 8; i++) {
+    state[4 + i] = readU32LE(key, 4 * i);
+  }
+  for (let i = 0; i < 4; i++) {
+    state[12 + i] = readU32LE(nonce16, 4 * i);
+  }
+  const x: Uint32Array = state.slice();
+  chachaDoubleRounds(x);
+  const words: Uint32Array = Uint32Array.from([x[0], x[1], x[2], x[3], x[12], x[13], x[14], x[15]]);
+  return wordsToBytesLE(words);
+}
+
+/** ChaCha20 keystream XOR，counter 从 blockCounter 开始。 */
+export function chacha20Xor(key: Uint8Array, nonce12: Uint8Array, blockCounter: number,
+  data: Uint8Array): Uint8Array {
+  const out: Uint8Array = new Uint8Array(data.length);
+  for (let offset = 0, blockIndex = 0; offset < data.length; offset += 64, blockIndex++) {
+    const stream: Uint8Array = chacha20Block(key, blockCounter + blockIndex, nonce12);
+    const n: number = Math.min(64, data.length - offset);
+    for (let i = 0; i < n; i++) {
+      out[offset + i] = data[offset + i] ^ stream[i];
+    }
+  }
+  return out;
+}
+
+/* #endregion */
+
+/* #region Poly1305 */
+
+const POLY_R_MASK: bigint = 0x0ffffffc0ffffffc0ffffffc0fffffffn;
+const POLY_P: bigint = (1n << 130n) - 5n;
+const POLY_MOD_128: bigint = 1n << 128n;
+
+function bytesToBigIntLE(bytes: Uint8Array): bigint {
+  let value: bigint = 0n;
+  for (let i = bytes.length - 1; i >= 0; i--) {
+    value = (value << 8n) | BigInt(bytes[i]);
+  }
+  return value;
+}
+
+function bigIntToBytesLE(value: bigint, length: number): Uint8Array {
+  const out: Uint8Array = new Uint8Array(length);
+  let v: bigint = value;
+  for (let i = 0; i < length; i++) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+
+/** Poly1305 一次性认证（BigInt 实现，仅一次 MAC 调用，性能不敏感）。 */
+export function poly1305Mac(key: Uint8Array, message: Uint8Array): Uint8Array {
+  const r: bigint = bytesToBigIntLE(key.subarray(0, 16)) & POLY_R_MASK;
+  const s: bigint = bytesToBigIntLE(key.subarray(16, 32));
+  let acc: bigint = 0n;
+  for (let offset = 0; offset < message.length; offset += 16) {
+    const chunk: Uint8Array = message.subarray(offset, Math.min(offset + 16, message.length));
+    const n: bigint = bytesToBigIntLE(chunk) + (1n << BigInt(chunk.length * 8));
+    acc = ((acc + n) * r) % POLY_P;
+  }
+  acc = (acc + s) % POLY_MOD_128;
+  return bigIntToBytesLE(acc, 16);
+}
+
+/* #endregion */
+
+/* #region secretstream 解密 */
+
+function secretstreamInit(key: Uint8Array, header: Uint8Array): { k: Uint8Array; nonce: Uint8Array } {
+  if (header.length !== ENTE_HEADER_BYTES) {
+    throw new Error('Ente 备份的 encryptionNonce 长度不是 24 字节');
+  }
+  const nonce: Uint8Array = new Uint8Array(12);
+  nonce[0] = 1;
+  nonce.set(header.subarray(16, 24), 4);
+  const k: Uint8Array = hchacha20(key, header.subarray(0, 16));
+  return { k: k, nonce: nonce };
+}
+
+function poly1305Message(encryptedTagBlock: Uint8Array, ciphertext: Uint8Array): Uint8Array {
+  const mlen: number = ciphertext.length;
+  const pad: Uint8Array = new Uint8Array(mlen & 0xf);
+  return concatBytes([encryptedTagBlock, ciphertext, pad, le64(0), le64(64 + mlen)]);
+}
+
+/**
+ * 解密一条 secretstream 消息；MAC 失败抛「密码错误」，tag 越界抛「不支持的流标记」。
+ * 兼容旧文件 tag=0（无 final tag）。
+ */
+function secretstreamDecrypt(key: Uint8Array, header: Uint8Array, ciphertext: Uint8Array): { plaintext: Uint8Array; tag: number } {
+  if (ciphertext.length < ENTE_TAG_BYTES) {
+    throw new Error('Ente 加密数据过短');
+  }
+  const state: { k: Uint8Array; nonce: Uint8Array } = secretstreamInit(key, header);
+  const k: Uint8Array = state.k;
+  const nonce: Uint8Array = state.nonce;
+  const polyKey: Uint8Array = chacha20Block(k, 0, nonce).subarray(0, 32);
+  const mlen: number = ciphertext.length - ENTE_TAG_BYTES;
+  const encryptedTagBlock: Uint8Array = new Uint8Array(64);
+  encryptedTagBlock[0] = ciphertext[0];
+  const tagStream: Uint8Array = chacha20Block(k, 1, nonce);
+  encryptedTagBlock.set(tagStream.subarray(1), 1);
+  const payload: Uint8Array = ciphertext.subarray(1, 1 + mlen);
+  const expectedMac: Uint8Array = poly1305Mac(polyKey, poly1305Message(encryptedTagBlock, payload));
+  const storedMac: Uint8Array = ciphertext.subarray(1 + mlen);
+  let diff: number = 0;
+  for (let i = 0; i < 16; i++) {
+    diff |= expectedMac[i] ^ storedMac[i];
+  }
+  if (diff !== 0) {
+    throw new Error('密码错误，无法解密 Ente 加密备份');
+  }
+  const tag: number = (encryptedTagBlock[0] ^ tagStream[0]) & 0xff;
+  if (tag > TAG_FINAL) {
+    throw new Error('Ente 加密数据的流标记不受支持');
+  }
+  const plaintext: Uint8Array = chacha20Xor(k, nonce, 2, payload);
+  return { plaintext: plaintext, tag: tag };
+}
+
+/* #endregion */
+
+/* #region Ente 加密导出解析 */
+
+interface EnteRawExport {
+  version: number;
+  kdfParams: Record<string, Object>;
+  encryptedData: string;
+  encryptionNonce: string;
+}
+
+function asRecord(value: Object): Record<string, Object> {
+  return value as Record<string, Object>;
+}
+
+function readNumberField(record: Record<string, Object>, key: string): number {
+  const value: Object = record[key];
+  if (typeof value !== 'number') {
+    throw new Error('Ente 加密导出缺少 ' + key + ' 参数');
+  }
+  return value as number;
+}
+
+function readStringField(record: Record<string, Object>, key: string): string {
+  const value: Object = record[key];
+  if (typeof value !== 'string') {
+    throw new Error('Ente 加密导出缺少 ' + key + ' 字段');
+  }
+  return value as string;
+}
+
+function validateKdfFormat(memLimit: number, opsLimit: number): void {
+  if (!Number.isInteger(memLimit) || memLimit < ENTE_MIN_MEM_LIMIT || memLimit % 1024 !== 0) {
+    throw new Error('Ente 备份的 KDF 内存参数不合法: ' + memLimit);
+  }
+  if (!Number.isInteger(opsLimit) || opsLimit < 1) {
+    throw new Error('Ente 备份的 KDF 迭代参数不合法: ' + opsLimit);
+  }
+  if (memLimit > ENTE_FORMAT_MAX_MEM_LIMIT || memLimit * opsLimit > ENTE_FORMAT_MAX_WORK) {
+    throw new Error('Ente 备份的 KDF 参数超出格式允许范围');
+  }
+}
+
+export function isEnteEncryptedExportText(text: string): boolean {
+  const trimmed: string = text.trim();
+  if (trimmed.length === 0 || trimmed.charAt(0) !== '{') {
+    return false;
+  }
+  try {
+    const raw: Record<string, Object> = asRecord(JSON.parse(trimmed) as Object);
+    return typeof raw['encryptedData'] === 'string' && typeof raw['encryptionNonce'] === 'string';
+  } catch (err) {
+    return false;
+  }
+}
+
+function parseEnteExport(text: string): EnteRawExport {
+  if (text.length > ENTE_MAX_FILE_BYTES) {
+    throw new Error('Ente 加密导出文件过大（上限 4 MB）');
+  }
+  let decoded: Object;
+  try {
+    decoded = JSON.parse(text) as Object;
+  } catch (err) {
+    throw new Error('Ente 加密导出不是有效的 JSON 文件');
+  }
+  const raw: Record<string, Object> = asRecord(decoded);
+  const version: number = readNumberField(raw, 'version');
+  if (version !== ENTE_EXPORT_VERSION) {
+    throw new Error('暂不支持该版本的 Ente 加密导出（version=' + version + '）');
+  }
+  const kdfParams: Record<string, Object> = asRecord(raw['kdfParams'] as Object);
+  if (raw['kdfParams'] === undefined || raw['kdfParams'] === null) {
+    throw new Error('Ente 加密导出缺少 kdfParams');
+  }
+  return {
+    version: version,
+    kdfParams: kdfParams,
+    encryptedData: readStringField(raw, 'encryptedData'),
+    encryptionNonce: readStringField(raw, 'encryptionNonce')
+  };
+}
+
+function supportReason(memLimit: number, opsLimit: number): string {
+  if (memLimit > ENTE_MAX_MEM_LIMIT) {
+    return '该 Ente 备份需要 ' + Math.round(memLimit / 1048576) +
+      ' MiB 内存做密钥派生，本机离线解密最多支持 256 MiB';
+  }
+  if (opsLimit > ENTE_MAX_OPS_LIMIT) {
+    return '该 Ente 备份的密钥派生迭代次数为 ' + opsLimit + '，本机离线解密最多支持 ' + ENTE_MAX_OPS_LIMIT + ' 次';
+  }
+  if (memLimit * opsLimit > ENTE_MAX_WORK) {
+    return '该 Ente 备份的密钥派生计算量超出本机离线解密上限';
+  }
+  return '';
+}
+
+/** 只做格式与参数检查，不解密，供导入页预览/展示不支持原因。 */
+export function inspectEnteEncryptedExport(text: string): EnteFileInfo {
+  const raw: EnteRawExport = parseEnteExport(text);
+  const memLimit: number = readNumberField(raw.kdfParams, 'memLimit');
+  const opsLimit: number = readNumberField(raw.kdfParams, 'opsLimit');
+  const saltText: string = readStringField(raw.kdfParams, 'salt');
+  validateKdfFormat(memLimit, opsLimit);
+  const salt: Uint8Array = base64DecodeStrict(saltText);
+  const header: Uint8Array = base64DecodeStrict(raw.encryptionNonce);
+  const encrypted: Uint8Array = base64DecodeStrict(raw.encryptedData);
+  if (salt.length !== ENTE_SALT_BYTES) {
+    throw new Error('Ente 备份的 salt 长度不是 16 字节');
+  }
+  if (header.length !== ENTE_HEADER_BYTES) {
+    throw new Error('Ente 备份的 encryptionNonce 长度不是 24 字节');
+  }
+  if (encrypted.length < ENTE_TAG_BYTES) {
+    throw new Error('Ente 备份的 encryptedData 过短');
+  }
+  const reason: string = supportReason(memLimit, opsLimit);
+  const info: EnteFileInfo = {
+    version: raw.version,
+    kdf: {
+      memLimit: memLimit,
+      opsLimit: opsLimit,
+      memLimitMiB: Math.round(memLimit / 1048576 * 10) / 10
+    },
+    saltLength: salt.length,
+    headerLength: header.length,
+    ciphertextLength: encrypted.length,
+    supported: reason.length === 0,
+    reason: reason
+  };
+  return info;
+}
+
+/** 用用户密码解密 Ente 加密导出，返回明文文本（逐行 otpauth URI）。 */
+export function decryptEnteEncryptedExport(text: string, password: string): EnteDecryptResult {
+  if (password.length === 0) {
+    throw new Error('请输入备份密码');
+  }
+  const raw: EnteRawExport = parseEnteExport(text);
+  const memLimit: number = readNumberField(raw.kdfParams, 'memLimit');
+  const opsLimit: number = readNumberField(raw.kdfParams, 'opsLimit');
+  validateKdfFormat(memLimit, opsLimit);
+  const reason: string = supportReason(memLimit, opsLimit);
+  if (reason.length > 0) {
+    throw new Error(reason);
+  }
+  const salt: Uint8Array = base64DecodeStrict(readStringField(raw.kdfParams, 'salt'));
+  const header: Uint8Array = base64DecodeStrict(raw.encryptionNonce);
+  const encrypted: Uint8Array = base64DecodeStrict(raw.encryptedData);
+  if (salt.length !== ENTE_SALT_BYTES) {
+    throw new Error('Ente 备份的 salt 长度不是 16 字节');
+  }
+  const passwordBytes: Uint8Array = utf8Encode(password);
+  const key: Uint8Array = argon2id(passwordBytes, salt, memLimit, opsLimit, ENTE_KEY_BYTES);
+  const decrypted: { plaintext: Uint8Array; tag: number } = secretstreamDecrypt(key, header, encrypted);
+  if (decrypted.plaintext.length > ENTE_MAX_PLAINTEXT_BYTES) {
+    throw new Error('Ente 备份解密后的内容过大（上限 1 MB）');
+  }
+  const result: EnteDecryptResult = {
+    plaintext: decrypted.plaintext,
+    text: decodeUtf8Strict(decrypted.plaintext),
+    tag: decrypted.tag,
+    kdf: { memLimit: memLimit, opsLimit: opsLimit, memLimitMiB: Math.round(memLimit / 1048576 * 10) / 10 }
+  };
+  return result;
+}
+
+/* #endregion */
+
+/* #region 明文导出清洗 */
+
+function utf8Encode(text: string): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    let code: number = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const low: number = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+        i++;
+      }
+    }
+    if (code < 0x80) {
+      out.push(code);
+    } else if (code < 0x800) {
+      out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code < 0x10000) {
+      out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    } else {
+      out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+/**
+ * 清洗 Ente 明文导出里的历史参数：逐行 otpauth URI，去掉 codeDisplay query 参数，
+ * 其他内容原样保留（交由 parseOtpAuthText 严格校验/统计）。
+ */
+export function stripEnteLegacyParams(text: string): string {
+  const lines: string[] = text.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line: string = lines[i];
+    if (line.indexOf('codeDisplay=') < 0 || line.indexOf('otpauth://') !== 0) {
+      out.push(line);
+      continue;
+    }
+    const queryIndex: number = line.indexOf('?');
+    if (queryIndex < 0) {
+      out.push(line);
+      continue;
+    }
+    const base: string = line.substring(0, queryIndex);
+    const params: string[] = line.substring(queryIndex + 1).split('&');
+    const kept: string[] = [];
+    for (let p = 0; p < params.length; p++) {
+      if (params[p].indexOf('codeDisplay=') === 0) {
+        continue;
+      }
+      kept.push(params[p]);
+    }
+    out.push(kept.length > 0 ? base + '?' + kept.join('&') : base);
+  }
+  return out.join('\n');
+}
+
+/* #endregion */
