@@ -1,3 +1,4 @@
+import { StartupWindow } from './StartupWindow';
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, window } from '@kit.ArkUI';
@@ -13,6 +14,7 @@ const DOMAIN = 0x0000;
 const THEME_MODE_CHANGED_EVENT: string = 'tauthhThemeModeChanged';
 
 export default class EntryAbility extends UIAbility {
+  private startupWindow: StartupWindow = new StartupWindow();
   private mainWindow: window.Window | null = null;
   private stage: window.WindowStage | null = null;
   private readonly onStageEvent = (event: window.WindowStageEventType): void => {
@@ -154,6 +156,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.startupWindow.dispose();
     this.destroyed = true;
     AppLockGate.get().onBackground();
     AppLockGate.get().onSecurityBoundary();
@@ -171,6 +174,7 @@ export default class EntryAbility extends UIAbility {
 
   /** 窗口创建：先配置全屏/系统栏/安全区，再加载首页。 */
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.startupWindow.begin(windowStage);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
     this.stage = windowStage;
     try {
@@ -189,6 +193,7 @@ export default class EntryAbility extends UIAbility {
     }
 
     windowStage.loadContent('pages/Index', (err) => {
+      this.startupWindow.contentLoaded(windowStage, !err.code);
       if (err.code) {
         hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
         return;
@@ -390,6 +395,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.startupWindow.dispose();
     try { this.stage?.off('windowStageEvent', this.onStageEvent); } catch (_) {}
     this.stage = null;
     AppLockGate.get().onWindowUnavailable();

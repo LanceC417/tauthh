@@ -64,3 +64,7 @@ python3 tools/ente_native_compat.test.py
 ```
 
 源码入口见[代码导读](docs/代码导读.md)。加密导入的原生依赖及许可证见 [libsodium 说明](app/entry/src/main/cpp/vendor/README.md)。
+
+## 当前源码补充
+
+统一独立透明启动标志，深浅色适配，主界面加载成功后保留启动窗约 1 秒，普通回前台不重播。已完成签名构建及 Pura X View 覆盖安装；首发候选版本号与上架状态不变。
