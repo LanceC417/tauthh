@@ -4,3 +4,19 @@
 @media(max-width:420px){.wrap{width:calc(100% - 34px)}.header-inner{min-height:64px}.brand img{width:31px;height:31px}.brand{font-size:1.06rem;gap:6px}nav{gap:.83rem}nav a{font-size:.86rem}.hero{padding-block:50px}.features article,.status{padding:19px}.status{flex-direction:column}.legal{padding-top:48px}}
 
 .gallery-note{color:var(--muted);margin:0 0 24px}.gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}.gallery figure{min-width:0;margin:0;border:1px solid var(--line);border-radius:20px;background:var(--tile);padding:12px;display:flex;flex-direction:column}.gallery img{display:block;width:100%;height:auto;border-radius:12px}.gallery figcaption{padding:12px 3px 2px;color:var(--ink);font-size:.95rem;font-weight:700;text-align:center;margin-top:auto}@media(max-width:780px){.gallery{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}}@media(max-width:480px){.gallery{grid-template-columns:1fr}.gallery figure{width:min(100%,355px);margin-inline:auto}}.gallery a{display:block;border-radius:12px}
+
+.hero-title{font-size:clamp(2.45rem,5.8vw,5.4rem)}
+.hero-title__line{display:block}
+.hero-copy{min-width:0}
+.compatibility-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px;align-items:start}
+.compatibility-card{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px}
+.compatibility-card h3{margin:0 0 12px}
+.compatibility-card p,.compatibility-card dd{color:var(--muted)}
+.compatibility-card code{overflow-wrap:anywhere;color:var(--ink)}
+.parameters,.migration-sources{margin:0}
+.parameters>div,.migration-sources>div{border-top:1px solid var(--line);padding:10px 0}
+.parameters dt,.migration-sources dt{font-weight:720}
+.parameters dd,.migration-sources dd{margin:3px 0 0;overflow-wrap:anywhere}
+.compatibility-note{border-top:1px solid var(--line);padding-top:12px;margin:0}
+@media(max-width:780px){.compatibility-grid{grid-template-columns:1fr}}
+@media(max-width:420px){.compatibility-card{padding:19px}}

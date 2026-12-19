@@ -14,6 +14,8 @@
 /* #region 导入 */
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { uiMaterial } from '@kit.ArkUI';
+import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountRecord,
@@ -41,7 +43,6 @@ import {
   getThemeMode,
   setThemeMode,
   normalizeThemeMode,
-  themeModeLabel,
   THEME_MODE_SYSTEM,
   THEME_MODE_LIGHT,
   THEME_MODE_DARK
@@ -53,6 +54,20 @@ import { HomeSurfaceModifier } from '../lib/homeSurface';
 import { AppLockGate } from '../lib/appLockGate';
 import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
+
+interface SettingsAppearanceChoice {
+  key: string;
+  label: ResourceStr;
+}
+
+function settingsAppearanceMenuOptions(): MenuOptions {
+  const options: MenuOptions = { placement: Placement.Bottom };
+  if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0') &&
+    uiMaterial.isImmersiveMaterialSupported()) {
+    options.systemMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+  }
+  return options;
+}
 
 /* #region 备份密码弹窗 */
 // 密码弹窗回传给设置页的校验结果：
@@ -318,6 +333,8 @@ struct Settings {
   @State lastBackupText: string = '尚未备份';
   @State autoTimeOn: boolean = true;
   @State themeMode: string = THEME_MODE_SYSTEM;
+  @State languageMode: string = 'default';
+  @State themeSaving: boolean = false;
   @State diagText: string = '正在读取设备信息…';
   // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
   private pathStack: NavPathStack = new NavPathStack();
@@ -451,6 +468,13 @@ struct Settings {
   }
 
   onPageShow(): void {
+    try {
+      const preferred = i18n.System.getAppPreferredLanguage();
+      this.languageMode = /^zh(?:-|$)/i.test(preferred) ? 'zh-Hans' :
+        (/^en(?:-|$)/i.test(preferred) ? 'en' : 'default');
+    } catch (err) {
+      hilog.warn(0x0000, 'tauthh', 'app language unavailable');
+    }
     // 设置页没有验证码，始终允许截图（方便用户反馈问题）；验证码页由「禁止截屏」开关控制
     setWindowPrivacy(this.appContext(), false);
     this.ensureDestination();
@@ -1058,7 +1082,7 @@ struct Settings {
   /* #region UI 构建器 */
   // 分组标题（备份 / 安全 / 关于）。
   @Builder
-  sectionLabel(label: string) {
+  sectionLabel(label: ResourceStr) {
     Text(label)
       .fontSize(12)
       .fontColor($r('app.color.text_tertiary'))
@@ -1069,7 +1093,7 @@ struct Settings {
 
   // 普通可点击行：左侧标题 + 右侧箭头；danger=true 用于删除类操作。
   @Builder
-  actionRow(title: string, danger: boolean, action: () => void) {
+  actionRow(title: ResourceStr, danger: boolean, action: () => void) {
     Row() {
       Text(title)
         .fontSize(15)
@@ -1134,42 +1158,84 @@ struct Settings {
     .padding({ left: 16, right: 16 })
   }
 
-  // 主题行：跟随系统 / 浅色 / 深色三选一；点选后立即落盘并通过官方 setColorMode 生效。
-  @Builder
-  themeRow() {
-    Column({ space: 8 }) {
-      Text('主题')
-        .fontSize(15)
-        .fontColor($r('app.color.text_primary'))
-        .width('100%')
-      Text('默认跟随系统；切换后立即生效并记住选择。')
-        .fontSize(12)
-        .fontColor($r('app.color.text_tertiary'))
-        .width('100%')
-      Row({ space: 8 }) {
-        this.themeChip(THEME_MODE_SYSTEM, themeModeLabel(THEME_MODE_SYSTEM))
-        this.themeChip(THEME_MODE_LIGHT, themeModeLabel(THEME_MODE_LIGHT))
-        this.themeChip(THEME_MODE_DARK, themeModeLabel(THEME_MODE_DARK))
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+  private appearanceLabel(options: SettingsAppearanceChoice[], selected: string): ResourceStr {
+    return options.find((item: SettingsAppearanceChoice): boolean => item.key === selected)?.label ??
+      $r('app.string.appearance_system');
+  }
+
+  private appearanceAccessibleName(label: ResourceStr): string {
+    return typeof label === 'string' ? label : this.appContext().resourceManager.getStringSync(label.id);
   }
 
   @Builder
-  themeChip(mode: string, label: string) {
-    Text(label)
-      .fontSize(13)
-      .fontColor(this.themeMode === mode ? $r('app.color.on_accent') : $r('app.color.text_primary'))
-      .backgroundColor(this.themeMode === mode ? $r('app.color.accent') : $r('app.color.chip_bg'))
-      .borderRadius(16)
-      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-      .layoutWeight(1)
-      .textAlign(TextAlign.Center)
-      .onClick(() => {
-        this.selectTheme(mode);
-      })
+  private appearanceMenu(options: SettingsAppearanceChoice[], selected: string, isTheme: boolean) {
+    Menu() {
+      ForEach(options, (item: SettingsAppearanceChoice) => {
+        MenuItem({ content: item.label }).selected(selected === item.key).selectIcon(true)
+          .onClick(() => {
+            if (isTheme) {
+              if (!this.themeSaving) {
+                this.themeSaving = true;
+                this.selectTheme(item.key).finally(() => { this.themeSaving = false; });
+              }
+            } else {
+              this.selectLanguage(item.key);
+            }
+          })
+      }, (item: SettingsAppearanceChoice): string => item.key)
+    }
+  }
+
+  @Builder
+  private appearanceRow(label: ResourceStr, options: SettingsAppearanceChoice[], selected: string, isTheme: boolean) {
+    Row({ space: 12 }) {
+      Text(label).fontSize(15).fontColor($r('sys.color.font_primary'))
+      Blank()
+      Row({ space: 6 }) {
+        Text(this.appearanceLabel(options, selected)).fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.accent')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.arrowtriangle_down_fill')).fontSize(8)
+          .fontColor([$r('app.color.accent')]).renderingStrategy(SymbolRenderingStrategy.SINGLE)
+      }
+      .height(44).padding({ left: 8, right: 8 }).enabled(!isTheme || !this.themeSaving)
+      .bindMenu(this.appearanceMenu(options, selected, isTheme), settingsAppearanceMenuOptions())
+      .focusable(true).accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(this.appearanceAccessibleName(label) + ': ' +
+        this.appearanceAccessibleName(this.appearanceLabel(options, selected)))
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 8 })
+  }
+
+  @Builder
+  appearanceRows() {
+    this.appearanceRow($r('app.string.appearance_theme'), [
+      { key: THEME_MODE_SYSTEM, label: $r('app.string.appearance_system') },
+      { key: THEME_MODE_LIGHT, label: $r('app.string.appearance_light') },
+      { key: THEME_MODE_DARK, label: $r('app.string.appearance_dark') }
+    ], this.themeMode, true)
+    Divider().color($r('sys.color.comp_divider')).strokeWidth(0.5).margin({ left: 16, right: 16 })
+    this.appearanceRow($r('app.string.appearance_language'), [
+      { key: 'default', label: $r('app.string.appearance_system') },
+      { key: 'zh-Hans', label: '简体中文' },
+      { key: 'en', label: 'English' }
+    ], this.languageMode, false)
+  }
+
+  private selectLanguage(language: string): void {
+    if (language === this.languageMode) {
+      return;
+    }
+    try {
+      i18n.System.setAppPreferredLanguage(language);
+    } catch (err) {
+      showPopupToast(this.getUIContext(),
+        this.appContext().resourceManager.getStringSync($r('app.string.appearance_language_failed').id));
+      return;
+    }
+    this.languageMode = language;
+    if (language === 'default') {
+      showPopupToast(this.getUIContext(),
+        this.appContext().resourceManager.getStringSync($r('app.string.appearance_system_restart').id));
+    }
   }
 
   private themeColorMode(mode: string): ConfigurationConstant.ColorMode {
@@ -1339,9 +1405,22 @@ struct Settings {
       NavDestination() {
         Scroll() {
           Column() {
-            // 备份：导出、恢复、上次备份时间（备份目录不展示，导出时固定写入「下载/TauthH」）
-            this.sectionLabel('备份')
+            // 外观：主题和语言统一使用原生下拉。
+            this.sectionLabel($r('app.string.appearance_title'))
             Column() {
+              this.appearanceRows()
+            }
+            .width('100%')
+            .backgroundColor($r('sys.color.comp_background_primary'))
+            .borderRadius(16)
+
+            // 备份：导出、恢复、上次备份时间（备份目录不展示，导出时固定写入「下载/TauthH」）
+            this.sectionLabel($r('app.string.settings_migration_backup'))
+            Column() {
+              this.actionRow($r('app.string.settings_import_authenticator'), false, () => {
+                this.getUIContext().getRouter().pushUrl({ url: 'pages/Import' });
+              })
+              Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
               this.backupActionRow(false)
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
               this.backupActionRow(true)
@@ -1360,32 +1439,12 @@ struct Settings {
                 .padding({ left: 6, top: 8 })
             }
 
-            // 迁移：从其他验证器导入（Google / 2FAS / Aegis / Bitwarden / Ente 文本）
-            this.sectionLabel('迁移')
-            Column() {
-              this.actionRow('从其他验证器导入', false, () => {
-                this.getUIContext().getRouter().pushUrl({ url: 'pages/Import' });
-              })
-            }
-            .width('100%')
-            .backgroundColor($r('app.color.card_bg'))
-            .borderRadius(16)
-
             // 安全：防截屏、应用锁
             this.sectionLabel('安全')
             Column() {
               this.screenshotRow()
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
               this.appLockRow()
-            }
-            .width('100%')
-            .backgroundColor($r('app.color.card_bg'))
-            .borderRadius(16)
-
-            // 外观：主题（跟随系统 / 浅色 / 深色）
-            this.sectionLabel('外观')
-            Column() {
-              this.themeRow()
             }
             .width('100%')
             .backgroundColor($r('app.color.card_bg'))

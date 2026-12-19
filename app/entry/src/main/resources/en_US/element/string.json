@@ -19,6 +19,46 @@
     {
       "name": "camera_permission_reason",
       "value": "Used only when you start a scan to import accounts from a QR code."
+    },
+    {
+      "name": "appearance_title",
+      "value": "Appearance"
+    },
+    {
+      "name": "appearance_theme",
+      "value": "Theme"
+    },
+    {
+      "name": "appearance_language",
+      "value": "Language"
+    },
+    {
+      "name": "appearance_system",
+      "value": "System"
+    },
+    {
+      "name": "appearance_light",
+      "value": "Light"
+    },
+    {
+      "name": "appearance_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "appearance_language_failed",
+      "value": "Could not change language. Try again."
+    },
+    {
+      "name": "appearance_system_restart",
+      "value": "Reopen the app to use the system language."
+    },
+    {
+      "name": "settings_migration_backup",
+      "value": "Migration and backup"
+    },
+    {
+      "name": "settings_import_authenticator",
+      "value": "Import from another authenticator"
     }
   ]
 }
