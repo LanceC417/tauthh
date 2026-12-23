@@ -17,6 +17,12 @@
         "compatibleSdkVersion": "6.0.0(20)",
         "targetSdkVersion": "26.0.0",
         "runtimeOS": "HarmonyOS"
+      },
+      {
+        "name": "development",
+        "compatibleSdkVersion": "6.0.0(20)",
+        "targetSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS"
       }
     ],
     "buildModeSet": [
@@ -36,7 +42,7 @@
         {
           "name": "default",
           "applyToProducts": [
-            "default"
+            "default", "development"
           ]
         }
       ]

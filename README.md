@@ -28,14 +28,14 @@ cp app/build-profile.example.json5 app/build-profile.json5
 ./scripts/build-release.sh  # Release 未签名 HAP
 ```
 
-- 产物在 `app/entry/build/default/outputs/default/`：`*-unsigned.hap` 是**未签名包，不能直接安装到真机**。
-- 在 DevEco Studio 为工程配置本地签名（自动签名即可）后重新构建，会额外产出 `*-signed.hap`；`./scripts/install.sh` 只安装本地签名包，找不到时会明确报错而不是去装 unsigned。
+- 调试包在 `app/entry/build/development/outputs/default/`，发布包在 `app/entry/build/default/outputs/default/`：`*-unsigned.hap` 是**未签名包，不能直接安装到真机**。
+- 在 DevEco Studio 为工程配置本地签名（调试可自动签名，development 绑定 Debug；市场包 default 绑定 Release）后重新构建，会额外产出 `*-signed.hap`；`./scripts/install.sh` 只安装本地签名包，找不到时会明确报错而不是去装 unsigned。
 - 本地签名配置、证书、Profile、密码只留在本机，**永不提交**；本仓库不保存发布签名材料、个人备份或测试设备的真实账号。
 - 需要完全隔离本机签名配置的未签名构建（临时目录 + ASCII 路径，不读本机签名）可用 `./scripts/build-unsigned-ascii.sh`，产物为 `dist/TauthH-v<versionName>-<versionCode>-unsigned.hap`，并打印绝对路径、SHA-256、大小与「未签名」状态。
 
 ## 旧测试版迁移
 
-开发名原为 AuthyH。现在的包名是 `com.linksc.tauthh`，旧测试包 `com.linksc.authyh` 可并存。换包名不会自动迁移账号或授权：先在旧版导出加密 `.ahbk`，再在 TauthH 恢复并核对验证码，最后再决定是否卸载旧版。见[迁移步骤](docs/更换包名与账号迁移.md)。
+开发名原为 AuthyH。正式首发包名为 `com.yopu.tauthh`，与历史测试包 `com.linksc.authyh`、`com.linksc.tauthh` 可并存。换包名不会自动迁移账号或授权：先在旧版导出加密 `.ahbk`，再在 TauthH 恢复并核对验证码，最后再决定是否卸载旧版。见[迁移步骤](docs/更换包名与账号迁移.md)。
 
 ## 验证与开发
 

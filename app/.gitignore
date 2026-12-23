@@ -1,0 +1,3 @@
+# Local DevEco signing and generated APP products
+/.sign/
+/build/

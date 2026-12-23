@@ -181,7 +181,12 @@ class AssetTxStore implements TxStore<TxStoredAccount> {
     attrs.set(asset.Tag.SECRET, value.secret);
     attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
     attrs.set(asset.Tag.DATA_LABEL_CRITICAL_1, encodeMetadata(toAccountRecord(value.record)));
-    await asset.add(attrs);
+    try {
+      await asset.add(attrs);
+    } catch (error) {
+      // 原始错误交给事务层，保留错误码和回滚行为。
+      throw error as Error;
+    }
   }
 
   async remove(alias: string): Promise<void> {

@@ -25,13 +25,13 @@ cp app/build-profile.example.json5 app/build-profile.json5
 ./scripts/build-release.sh      # Release 模式（未签名，上架前用发布证书签名）
 ```
 
-产物在 `app/entry/build/default/outputs/default/`：
+Debug 产物在 `app/entry/build/development/outputs/default/`，Release 产物在 `app/entry/build/default/outputs/default/`：
 
 - `entry-default-unsigned.hap`：未签名，**不能直接安装到真机**（模拟器可接受）。
 - `entry-default-signed.hap`：本机配置签名后额外产出，才可用于 `./scripts/install.sh`。
 - 构建结束脚本会列出产物并标注「[本地签名]」或「[未签名]」；两者可能同时存在，以最新构建时间为准。
 
-`app/build-profile.example.json5` 不含任何签名配置：products 为 `default`，`compatibleSdkVersion = 6.0.0(20)`、`targetSdkVersion = 26.0.0`、`runtimeOS = HarmonyOS`，buildModeSet 为 debug/release，modules 为 entry。产物 `pack.info` 实测 `compatibleSdkVersion=20 / targetSdkVersion=26`，`module.json` 无 debug 标记、无网络权限。HAP 大小随代码和 SDK 变化，以实际输出为准（当前约 4.6–4.8 MB）。
+`app/build-profile.example.json5` 不含任何签名配置：products 为 `development`（Debug）和 `default`（Release），`compatibleSdkVersion = 6.0.0(20)`、`targetSdkVersion = 26.0.0`、`runtimeOS = HarmonyOS`，buildModeSet 为 debug/release，modules 为 entry。产物 `pack.info` 实测 `compatibleSdkVersion=20 / targetSdkVersion=26`，`module.json` 无 debug 标记、无网络权限。HAP 大小随代码和 SDK 变化，以实际输出为准（当前约 4.6–4.8 MB）。
 
 需要完全隔离本机签名配置的未签名构建（复制到临时 ASCII 目录、不读本机 `build-profile.json5` / 证书）：
 
@@ -56,7 +56,7 @@ cp app/build-profile.example.json5 app/build-profile.json5
 命令行能编译出**未签名** HAP，但安装到真机需要签名：
 
 1. 打开 DevEco Studio → 右上角登录**华为账号**（后续上架也要用）；
-2. `File > Project Structure > Signing Configs` → 勾选 `Automatically generate signature`（自动生成调试证书/Profile）；
+2. `File > Project Structure > Signing Configs` → 勾选 `Automatically generate signature`（自动生成调试证书/Profile），或导入自己的 Debug Profile，绑定 development；
 3. 真机：设置 → 关于手机 → 连点版本号开启开发者模式；打开 USB 调试；用数据线连接 Mac；
 4. 模拟器：`Device Manager` 新建模拟器（已有 tablet_arm 6.1.1 镜像）；
 5. 在 DevEco 中点击 Run，或完成签名后用：

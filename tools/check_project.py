@@ -68,7 +68,7 @@ def main() -> int:
     if shortcuts_path.exists():
         shortcuts = json.loads(shortcuts_path.read_text())["shortcuts"]
         expected = {
-            "bundleName": "com.linksc.tauthh", "moduleName": "entry",
+            "bundleName": "com.yopu.tauthh", "moduleName": "entry",
             "abilityName": "EntryAbility", "parameters": {"tauthh_entry": "scan"}
         }
         check(len(shortcuts) == 1 and shortcuts[0].get("wants") == [expected],
@@ -78,7 +78,7 @@ def main() -> int:
 
     # 6. bundle 信息
     app_json = (APP / "AppScope/app.json5").read_text()
-    check('"bundleName": "com.linksc.tauthh"' in app_json, "bundleName 不是 com.linksc.tauthh")
+    check('"bundleName": "com.yopu.tauthh"' in app_json, "bundleName 不是 com.yopu.tauthh")
     check('"label": "$string:app_name"' in app_json, "AppScope 缺少 label 引用")
 
     # Fallback shown on devices where bundle info is unavailable must match packaging metadata.

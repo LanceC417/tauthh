@@ -138,6 +138,7 @@ export default class EntryAbility extends UIAbility {
           this.screenLocked = true;
           this.updateWindowReady();
           AppLockGate.get().onSecurityBoundary();
+          // 普通应用没有可用的新锁屏查询接口；保留旧接口与原来的代际检查，避免误判为已解锁。
           screenLock.isScreenLocked().then((locked: boolean): void => {
             if (!locked && generation === this.screenEventGeneration && !this.destroyed) this.finishScreenUnlock();
           }).catch((): void => {});

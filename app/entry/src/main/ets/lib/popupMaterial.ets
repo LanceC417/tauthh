@@ -200,9 +200,14 @@ export function showPopupAlert(context: UIContext, options: AlertDialogParamWith
     options.secondaryButton.backgroundColor = Color.Transparent;
   }
   const material = dialogMaterial();
-  if (material !== undefined) {
-    options.systemMaterial = material;
-  } else {
+  let materialApplied: boolean = false;
+  if (deviceInfo.apiAvailable('26.0.0')) {
+    if (material !== undefined) {
+      options.systemMaterial = material;
+      materialApplied = true;
+    }
+  }
+  if (!materialApplied) {
     options.backgroundColor = $r('app.color.card_bg');
     options.backgroundBlurStyle = BlurStyle.NONE;
   }
@@ -232,9 +237,14 @@ export function showPopupDialog(context: UIContext, options: promptAction.ShowDi
       cancel: () => reject(new Error('dialog_cancelled'))
     };
     const material = dialogMaterial();
-    if (material !== undefined) {
-      dialog.systemMaterial = material;
-    } else {
+    let materialApplied: boolean = false;
+    if (deviceInfo.apiAvailable('26.0.0')) {
+      if (material !== undefined) {
+        dialog.systemMaterial = material;
+        materialApplied = true;
+      }
+    }
+    if (!materialApplied) {
       dialog.backgroundColor = $r('app.color.card_bg');
       dialog.backgroundBlurStyle = BlurStyle.NONE;
     }

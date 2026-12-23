@@ -1933,13 +1933,6 @@ struct Index {
     };
   }
 
-  // Tabs 浮动栏（barOverlap + barFloatingStyle/systemMaterial）@since 26：旧设备的 ArkUI 里
-  // barFloatingStyle 这个方法本身不存在，直接调用会抛错，所以构建时必须先按 API 版本分支；
-  // 内层字面量 apiAvailable 用于消除编译期 API 兼容性告警，同时保证只在 26+ 执行。
-  private supportsFloatingTabBar(): boolean {
-    return deviceInfo.sdkApiVersion >= MATERIAL_API_VERSION && deviceInfo.apiAvailable('26.0.0');
-  }
-
   // 加号本身是原生按钮，按下即有系统反馈；不等待首页刷新，也不重复压入路由。
   private async openAddAccount(): Promise<void> {
     if (this.openingAddAccount || !this.pageVisible || !this.isBottomAddVisible()) {
@@ -2366,7 +2359,7 @@ struct Index {
     Stack({ alignContent: Alignment.Bottom }) {
       // 首页常驻渲染；应用锁由 AppLockCover 覆盖在上层，锁定时全屏不透明并阻断命中。
       Navigation() {
-        if (this.supportsFloatingTabBar()) {
+        if (deviceInfo.apiAvailable('26.0.0')) {
           // 底部「+」由官方 Tabs 浮动栏承载：内容从浮动栏后面滚过，系统沉浸材质才能真正作用到列表。
           // 只有一个页签放首页内容，不产生第二个可见页签，也不额外接管手势（scrollable(false)）。
           Stack({ alignContent: Alignment.BottomEnd }) {

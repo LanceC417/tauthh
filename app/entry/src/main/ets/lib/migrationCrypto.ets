@@ -24,6 +24,7 @@ async function deviceScrypt(password: string, salt: Uint8Array, n: number, r: nu
     throw new Error('当前设备暂不支持解密 Aegis 加密备份');
   }
   try {
+    // @SuppressWarnings syscap
     const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('SCRYPT');
     const spec: cryptoFramework.ScryptSpec = {
       algName: 'SCRYPT',
@@ -35,6 +36,7 @@ async function deviceScrypt(password: string, salt: Uint8Array, n: number, r: nu
       maxMemory: maxMemory,
       keySize: keySize
     };
+    // @SuppressWarnings syscap
     const result: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
     return result.data;
   } catch (err) {
@@ -48,8 +50,11 @@ async function deviceAesGcmDecrypt(key: Uint8Array, nonce: Uint8Array, ciphertex
     throw new Error('当前设备暂不支持解密 Aegis 加密备份');
   }
   try {
+    // @SuppressWarnings syscap
     const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
+    // @SuppressWarnings syscap
     const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
+    // @SuppressWarnings syscap
     const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|GCM|NoPadding');
     const params: cryptoFramework.GcmParamsSpec = {
       algName: 'GcmParamsSpec',
@@ -57,7 +62,9 @@ async function deviceAesGcmDecrypt(key: Uint8Array, nonce: Uint8Array, ciphertex
       aad: { data: new Uint8Array(0) },
       authTag: { data: tag }
     };
+    // @SuppressWarnings syscap
     await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, params);
+    // @SuppressWarnings syscap
     const result: cryptoFramework.DataBlob = await cipher.doFinal({ data: ciphertext });
     return result.data;
   } catch (err) {
@@ -112,6 +119,7 @@ async function devicePbkdf2Sha256(password: Uint8Array, salt: Uint8Array, iterat
     throw new Error('2FAS 备份的密钥长度不受支持');
   }
   try {
+    // @SuppressWarnings syscap
     const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
     const spec: cryptoFramework.PBKDF2Spec = {
       algName: 'PBKDF2',
@@ -120,6 +128,7 @@ async function devicePbkdf2Sha256(password: Uint8Array, salt: Uint8Array, iterat
       iterations: iterations,
       keySize: keySize
     };
+    // @SuppressWarnings syscap
     const result: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
     return result.data;
   } catch (err) {

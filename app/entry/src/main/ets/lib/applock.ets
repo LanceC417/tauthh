@@ -13,7 +13,9 @@ const AUTH_TIMEOUT_MS: number = 120000;
 function randomChallenge(): Uint8Array {
   if (canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
     try {
+      // @SuppressWarnings syscap
       const random = cryptoFramework.createRandom();
+      // @SuppressWarnings syscap
       return random.generateRandomSync(32).data;
     } catch (err) {
       throw err as Error;

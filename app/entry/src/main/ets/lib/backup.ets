@@ -31,7 +31,9 @@ export function backupMinPasswordLength(): number {
 function randomBytes(length: number): Uint8Array {
   if (canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
     try {
+      // @SuppressWarnings syscap
       const random = cryptoFramework.createRandom();
+      // @SuppressWarnings syscap
       const blob: cryptoFramework.DataBlob = random.generateRandomSync(length);
       return blob.data;
     } catch (err) {
@@ -93,6 +95,7 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
 async function deriveKeys(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
   if (canIUse('SystemCapability.Security.CryptoFramework.Kdf')) {
     try {
+      // @SuppressWarnings syscap
       const kdf: cryptoFramework.Kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
       const spec: cryptoFramework.PBKDF2Spec = {
         algName: 'PBKDF2',
@@ -101,6 +104,7 @@ async function deriveKeys(password: string, salt: Uint8Array, iterations: number
         iterations: iterations,
         keySize: 64
       };
+      // @SuppressWarnings syscap
       const result: cryptoFramework.DataBlob = await kdf.generateSecret(spec);
       return result.data;
     } catch (err) {
@@ -115,15 +119,21 @@ async function aesEncrypt(key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array
   if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
     if (canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
       try {
+        // @SuppressWarnings syscap
         const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
+        // @SuppressWarnings syscap
         const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
+        // @SuppressWarnings syscap
         const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
         const params: cryptoFramework.IvParamsSpec = {
           algName: 'IvParamsSpec',
           iv: { data: iv }
         };
+        // @SuppressWarnings syscap
         await cipher.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, symKey, params);
+        // @SuppressWarnings syscap
         const first: cryptoFramework.DataBlob = await cipher.update({ data: plaintext });
+        // @SuppressWarnings syscap
         const last: cryptoFramework.DataBlob = await cipher.doFinal(null);
         return concatBytes([first.data, last.data]);
       } catch (err) {
@@ -140,15 +150,21 @@ async function aesDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Arra
   if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
     if (canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
       try {
+        // @SuppressWarnings syscap
         const keyGenerator: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES256');
+        // @SuppressWarnings syscap
         const symKey: cryptoFramework.SymKey = await keyGenerator.convertKey({ data: key });
+        // @SuppressWarnings syscap
         const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|CBC|PKCS7');
         const params: cryptoFramework.IvParamsSpec = {
           algName: 'IvParamsSpec',
           iv: { data: iv }
         };
+        // @SuppressWarnings syscap
         await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, params);
+        // @SuppressWarnings syscap
         const first: cryptoFramework.DataBlob = await cipher.update({ data: ciphertext });
+        // @SuppressWarnings syscap
         const last: cryptoFramework.DataBlob = await cipher.doFinal(null);
         return concatBytes([first.data, last.data]);
       } catch (err) {

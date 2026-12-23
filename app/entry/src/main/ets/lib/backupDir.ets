@@ -18,7 +18,7 @@ import { getBackupDirUri, setBackupDirUri } from './settings';
 const TAG: string = 'tauthh';
 const DIR_NAME: string = 'TauthH';
 const PLACEHOLDER_NAME: string = '.tauthh-placeholder';
-const BUNDLE_DIR_NAME: string = 'com.linksc.tauthh';
+const BUNDLE_DIR_NAME: string = 'com.yopu.tauthh';
 
 export interface BackupFileResult {
   dirUri: string;

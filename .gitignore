@@ -40,3 +40,6 @@ __pycache__/
 
 # Locally built signed and unsigned delivery artifacts
 /dist/
+.sign/
+sign-config.json5
+*.csr

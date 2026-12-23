@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEVECO_APP="${DEVECO_APP:-/Applications/DevEco-Studio.app}"
 HDC="$DEVECO_APP/Contents/sdk/default/openharmony/toolchains/hdc"
-BUNDLE="com.linksc.tauthh"
+BUNDLE="com.yopu.tauthh"
 ABILITY="EntryAbility"
 
 if [ ! -x "$HDC" ]; then
@@ -25,17 +25,14 @@ if echo "$TARGETS" | grep -q "\[Empty\]"; then
 fi
 
 if [ "${1:-}" != "--no-install" ]; then
-  OUT_DIR="$ROOT/app/entry/build/default/outputs/default"
+  OUT_DIR="$ROOT/app/entry/build/development/outputs/default"
   HAP="$(ls -t "$OUT_DIR"/*-signed.hap 2>/dev/null | head -1 || true)"
   if [ -z "$HAP" ]; then
-    HAP="$(ls -t "$OUT_DIR"/*.hap 2>/dev/null | head -1 || true)"
-  fi
-  if [ -z "$HAP" ]; then
-    echo "未找到 HAP，请先 ./scripts/build.sh 并在 DevEco 配置签名" >&2
+    echo "未找到 Debug 已签名 HAP，请先 ./scripts/build.sh 并在 DevEco 配置调试签名" >&2
     exit 1
   fi
   case "$HAP" in
-    *unsigned*) echo "警告：当前为未签名 HAP，安装会失败。请先在 DevEco 自动签名。" >&2 ;;
+    *unsigned*) echo "拒绝安装未签名 HAP。" >&2; exit 1 ;;
   esac
   echo "== 安装 =="
   echo "$HAP"

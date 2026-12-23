@@ -3,9 +3,9 @@
 # 用法：
 #   ./scripts/build.sh                # 默认 assembleHap
 #   ./scripts/build.sh clean          # 清理
-#   ./scripts/build.sh assembleHap --mode module -p product=default
+#   ./scripts/build.sh assembleHap --mode module -p product=development -p buildMode=debug
 #
-# 构建结束后会列出 app/entry/build/default/outputs/default 下的 HAP，并区分：
+# 构建结束后会列出所选产品的 HAP，并区分：
 #   *-signed.hap   本机已完成签名的包，可安装到已配置签名的真机；
 #   *-unsigned.hap 未签名包，不能直接安装到真机。
 set -euo pipefail
@@ -30,9 +30,12 @@ mkdir -p "$HVIGOR_USER_HOME" "$npm_config_cache"
 
 cd "$ROOT/app"
 if [ "$#" -eq 0 ]; then
-  set -- assembleHap
+  set -- assembleHap --mode module -p product=development -p module=entry@default -p buildMode=debug
 fi
 
+if [[ " $* " != *" product="* ]]; then
+  set -- "$@" -p product=development
+fi
 set +e
 "$DEVECO_APP/Contents/tools/hvigor/bin/hvigorw" --no-daemon "$@"
 STATUS=$?
@@ -43,7 +46,11 @@ if [ "$STATUS" -ne 0 ]; then
   exit "$STATUS"
 fi
 
-OUT_DIR="$ROOT/app/entry/build/default/outputs/default"
+PRODUCT=development
+for arg in "$@"; do
+  case "$arg" in product=*) PRODUCT="${arg#product=}";; esac
+done
+OUT_DIR="$ROOT/app/entry/build/$PRODUCT/outputs/default"
 FOUND=0
 echo ""
 echo "构建产物（${OUT_DIR}）："

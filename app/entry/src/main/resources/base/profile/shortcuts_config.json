@@ -6,7 +6,7 @@
       "icon": "$media:launcher_scan",
       "wants": [
         {
-          "bundleName": "com.linksc.tauthh",
+          "bundleName": "com.yopu.tauthh",
           "moduleName": "entry",
           "abilityName": "EntryAbility",
           "parameters": {

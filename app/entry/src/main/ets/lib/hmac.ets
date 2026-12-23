@@ -12,11 +12,17 @@ export const deviceHmac = async (
 ): Promise<Uint8Array> => {
   if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
     if (canIUse('SystemCapability.Security.CryptoFramework.Mac')) {
+      // @SuppressWarnings syscap
       const mac = cryptoFramework.createMac(algorithm);
+      // @SuppressWarnings syscap
       const keyGenerator = cryptoFramework.createSymKeyGenerator('HMAC');
+      // @SuppressWarnings syscap
       const symKey = await keyGenerator.convertKey({ data: key });
+      // @SuppressWarnings syscap
       await mac.init(symKey);
+      // @SuppressWarnings syscap
       await mac.update({ data: message });
+      // @SuppressWarnings syscap
       const output = await mac.doFinal();
       return output.data;
     }

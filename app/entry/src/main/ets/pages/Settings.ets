@@ -62,9 +62,14 @@ interface SettingsAppearanceChoice {
 
 function settingsAppearanceMenuOptions(): MenuOptions {
   const options: MenuOptions = { placement: Placement.Bottom };
-  if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0') &&
-    uiMaterial.isImmersiveMaterialSupported()) {
-    options.systemMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+  if (deviceInfo.apiAvailable('26.0.0')) {
+    try {
+      if (uiMaterial.isImmersiveMaterialSupported()) {
+        options.systemMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+      }
+    } catch (_) {
+      // 材质不可用时保留原生菜单，选择功能不能被阻断。
+    }
   }
   return options;
 }
@@ -511,7 +516,7 @@ struct Settings {
   // 与首页相同：滚动内容经过标题栏背后，不能同时配置会覆盖模糊的背景色。
   // 返回控件继续使用与首页同款的原生光感材质，老系统仅回退标题栏背景。
   private applyTitleBlur(): void {
-    if (deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0')) {
+    if (deviceInfo.apiAvailable('26.0.0')) {
       this.titleBarOptions.scrollEffectOptions = { scrollEffectType: ScrollEffectType.GRADUAL_BLUR };
     } else {
       this.titleBarOptions.backgroundColor = $r('app.color.surface_fallback_top');
@@ -1164,7 +1169,13 @@ struct Settings {
   }
 
   private appearanceAccessibleName(label: ResourceStr): string {
-    return typeof label === 'string' ? label : this.appContext().resourceManager.getStringSync(label.id);
+    if (typeof label === 'string') return label;
+    try {
+      return this.appContext().resourceManager.getStringSync(label.id);
+    } catch (_) {
+      // 文案资源暂不可读时仍保留可点击的原生菜单。
+      return '';
+    }
   }
 
   @Builder
@@ -1228,13 +1239,13 @@ struct Settings {
       i18n.System.setAppPreferredLanguage(language);
     } catch (err) {
       showPopupToast(this.getUIContext(),
-        this.appContext().resourceManager.getStringSync($r('app.string.appearance_language_failed').id));
+        this.appearanceAccessibleName($r('app.string.appearance_language_failed')) || '切换语言失败，请重试');
       return;
     }
     this.languageMode = language;
     if (language === 'default') {
       showPopupToast(this.getUIContext(),
-        this.appContext().resourceManager.getStringSync($r('app.string.appearance_system_restart').id));
+        this.appearanceAccessibleName($r('app.string.appearance_system_restart')) || '跟随系统将在重启后生效');
     }
   }
 
@@ -1249,8 +1260,13 @@ struct Settings {
   }
 
   private applyColorMode(colorMode: ConfigurationConstant.ColorMode): void {
-    this.appContext().getApplicationContext().setColorMode(colorMode);
-    this.appContext().eventHub.emit('tauthhThemeModeChanged', colorMode);
+    try {
+      this.appContext().getApplicationContext().setColorMode(colorMode);
+      this.appContext().eventHub.emit('tauthhThemeModeChanged', colorMode);
+    } catch (error) {
+      // 调用方执行原有主题与持久化回滚。
+      throw error as Error;
+    }
   }
 
   // 切换主题：先落盘，再通过官方 ApplicationContext.setColorMode 立即生效（不需要重启）。
