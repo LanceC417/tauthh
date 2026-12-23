@@ -116,6 +116,7 @@ NODE_TEST_FILES=(
   "tools/accountTx.test.mjs"
   "tools/importSessionGuard.test.mjs"
   "tools/appLockGuard.test.mjs"
+  "tools/firstLaunchPrivacy.test.mjs"
 )
 NODE_TEST_EXISTING=()
 NODE_TEST_MISSING=0

@@ -334,7 +334,7 @@ struct Settings {
   @State restoreIncludeConflicts: boolean = false;
   // Fallback is checked against the manifest by tools/check_project.py.
   @State appVersion: string = 'v0.5.7';
-  private appBuild: number = 1000057;
+  private appBuild: number = 1000058;
   @State lastBackupText: string = '尚未备份';
   @State autoTimeOn: boolean = true;
   @State themeMode: string = THEME_MODE_SYSTEM;

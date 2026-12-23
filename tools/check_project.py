@@ -142,7 +142,8 @@ def main() -> int:
 
     # 13. 隐私页注册与文案边界：联系渠道只写应用市场页面，不编造主体/邮箱/网址
     check("pages/Privacy" in pages, "main_pages.json 未注册隐私页 pages/Privacy")
-    privacy_path = ENTRY / "ets/pages/Privacy.ets"
+    check("pages/PrivacyConsent" in pages, "main_pages.json 未注册首启隐私页")
+    privacy_path = ENTRY / "ets/components/PrivacyPolicyContent.ets"
     if privacy_path.exists():
         privacy_src = privacy_path.read_text()
         check("请通过应用市场页面联系开发者" in privacy_src, "隐私页缺少统一的联系渠道说明")

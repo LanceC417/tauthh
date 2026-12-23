@@ -5,6 +5,7 @@ import { display, window } from '@kit.ArkUI';
 import { BusinessError, commonEventManager, deviceInfo, screenLock } from '@kit.BasicServicesKit';
 import { resourceManager } from '@kit.LocalizationKit';
 import { getThemeMode, THEME_MODE_DARK, THEME_MODE_LIGHT } from '../lib/settings';
+import { hasAcceptedPrivacy, PRIVACY_ACCEPTED_EVENT } from '../lib/firstLaunchPrivacy';
 import { AppLockGate } from '../lib/appLockGate';
 import {
   LAUNCHER_SCAN_ACTIVE, LAUNCHER_SCAN_HANDLING, LAUNCHER_SCAN_PARAM, LAUNCHER_SCAN_REQUEST, LAUNCHER_SCAN_VALUE, LAUNCHER_WINDOW_READY
@@ -25,6 +26,12 @@ export default class EntryAbility extends UIAbility {
     }
   };
   private contentReady: boolean = false;
+  private privacyAccepted: boolean = false;
+  private readonly onPrivacyAccepted = (): void => {
+    this.privacyAccepted = hasAcceptedPrivacy(this.context);
+    this.updateWindowReady();
+    this.returnToHomeForScan();
+  };
   private screenEvents: commonEventManager.CommonEventSubscriber | null = null;
   private destroyed: boolean = false;
   private screenLocked: boolean = false;
@@ -67,6 +74,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>('appLockLocked', true);
     AppStorage.setOrCreate<string>('appLockPhase', 'locked');
     AppStorage.setOrCreate<boolean>('appLockAuthInFlight', false);
+    this.privacyAccepted = hasAcceptedPrivacy(this.context);
+    this.context.eventHub.on(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted);
     AppLockGate.get().install(this.context).catch((error: BusinessError) => {
       hilog.warn(DOMAIN, 'testTag', 'install app lock failed: %{public}s', JSON.stringify(error));
     });
@@ -91,7 +100,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   private returnToHomeForScan(): void {
-    if (!this.contentReady || !this.foreground || this.mainWindow === null ||
+    if (!this.privacyAccepted || !this.contentReady || !this.foreground || this.mainWindow === null ||
       AppStorage.get<boolean>(LAUNCHER_SCAN_REQUEST) !== true ||
       AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) === true) {
       return;
@@ -108,8 +117,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   private updateWindowReady(): void {
-    AppStorage.setOrCreate(LAUNCHER_WINDOW_READY, this.contentReady && this.foreground);
-    AppLockGate.get().setAuthenticationSurfaceReady(this.contentReady && !this.screenLocked);
+    AppStorage.setOrCreate(LAUNCHER_WINDOW_READY, this.privacyAccepted && this.contentReady && this.foreground);
+    AppLockGate.get().setAuthenticationSurfaceReady(this.privacyAccepted && this.contentReady && !this.screenLocked);
   }
 
   private watchScreenLock(): void {
@@ -166,6 +175,7 @@ export default class EntryAbility extends UIAbility {
       this.screenEvents = null;
     }
     try {
+      this.context.eventHub.off(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted);
       this.context.eventHub.off(THEME_MODE_CHANGED_EVENT, this.onThemeModeChanged);
     } catch (error) {
       hilog.warn(DOMAIN, 'testTag', 'unsubscribe theme event failed: %{public}s', JSON.stringify(error));
@@ -193,7 +203,7 @@ export default class EntryAbility extends UIAbility {
       hilog.error(DOMAIN, 'testTag', 'getMainWindowSync failed: %{public}s', JSON.stringify(error));
     }
 
-    windowStage.loadContent('pages/Index', (err) => {
+    windowStage.loadContent(this.privacyAccepted ? 'pages/Index' : 'pages/PrivacyConsent', (err) => {
       this.startupWindow.contentLoaded(windowStage, !err.code);
       if (err.code) {
         hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));

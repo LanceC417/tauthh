@@ -6,6 +6,7 @@
     "pages/Migration",
     "pages/EditAccount",
     "pages/Import",
-    "pages/Privacy"
+    "pages/Privacy",
+    "pages/PrivacyConsent"
   ]
 }
