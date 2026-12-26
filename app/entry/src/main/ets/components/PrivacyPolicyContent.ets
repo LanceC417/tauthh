@@ -109,7 +109,7 @@ export struct PrivacyPolicyContent {
             t('隐私相关问题请通过应用市场页面联系开发者。')
           ])
 
-          Text(t('适用范围：TauthH v0.5.7（build 1000058）\n更新时间：2026-12-25'))
+          Text(t('适用范围：TauthH v0.5.8（build 1000059）\n更新时间：2026-12-26'))
             .fontSize(11)
             .fontColor($r('app.color.text_quaternary'))
             .margin({ top: 20, bottom: 32 })

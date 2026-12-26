@@ -685,7 +685,7 @@ english.set("这是加密的 Aegis 备份，请输入密码后导入", "This Aeg
 english.set("这是明文的 Aegis 备份，无需密码", "This is an unencrypted Aegis backup. No password is needed.");
 english.set("进度保存失败", "Could not save progress.");
 english.set("退出选择", "Exit selection");
-english.set("适用范围：TauthH v0.5.7（build 1000058）\n更新时间：2026-12-25", "Applies to TauthH v0.5.7 (build 1000058)\nUpdated: 2026-12-25");
+english.set("适用范围：TauthH v0.5.8（build 1000059）\n更新时间：2026-12-26", "Applies to TauthH v0.5.8 (build 1000059)\nUpdated: 2026-12-26");
 english.set("选择图标", "Choose icon");
 english.set("选择备份保存位置", "Choose where to save backup");
 english.set("选择备份文件", "Choose backup file");
