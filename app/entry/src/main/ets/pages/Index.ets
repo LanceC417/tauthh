@@ -16,6 +16,7 @@
 // - ForEach 的 key 是账号 id，卡片实例会被复用，靠 @ObjectLink 刷新倒计时。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { CommonModifier, curves, display, uiMaterial, window } from '@kit.ArkUI';
 import { accessibility } from '@kit.AccessibilityKit';
 import { common } from '@kit.AbilityKit';
@@ -368,7 +369,7 @@ struct AccountCardView {
         })
     )
     .accessibilityText(this.item.issuer + (this.item.account.length > 0 ? ' ' + this.item.account : ''))
-    .accessibilityDescription(this.item.selected ? '已选择' : '')
+    .accessibilityDescription(this.item.selected ? t('已选择') : '')
   }
 }
 
@@ -486,7 +487,7 @@ struct GridCardView {
         })
     )
     .accessibilityText(this.item.issuer + (this.item.account.length > 0 ? ' ' + this.item.account : ''))
-    .accessibilityDescription(this.item.selected ? '已选择' : '')
+    .accessibilityDescription(this.item.selected ? t('已选择') : '')
   }
 }
 // 卡片模式的「更多」：原生 Menu，动作与列表滑动一致；作为卡片同级覆盖层，避免点击穿透到复制。
@@ -500,19 +501,19 @@ struct GridMoreButton {
   private menu(): MenuElement[] {
     return [
       {
-        value: '编辑',
+        value: t('编辑'),
         action: (): void => {
           this.onEdit(this.item);
         }
       },
       {
-        value: this.item.pinned ? '取消置顶' : '置顶',
+        value: this.item.pinned ? t('取消置顶') : t('置顶'),
         action: (): void => {
           this.onTogglePin(this.item);
         }
       },
       {
-        value: '删除',
+        value: t('删除'),
         action: (): void => {
           this.onDelete(this.item);
         }
@@ -533,7 +534,7 @@ struct GridMoreButton {
     .margin({ top: 6, right: 4 })
     .hitTestBehavior(HitTestMode.Block)
     .bindMenu(this.menu(), moreMenuOptions())
-    .accessibilityText('更多操作：' + this.item.issuer)
+    .accessibilityText(t('更多操作：') + this.item.issuer)
   }
 }
 /* #endregion */
@@ -765,7 +766,7 @@ struct Index {
           return;
         }
         hilog.info(0x0000, 'tauthh', 'screenshot event received');
-        this.showToast('已禁止截屏，验证码不会出现在截图里');
+        this.showToast(t('已禁止截屏，验证码不会出现在截图里'));
       });
     } catch (err) {
       hilog.error(0x0000, 'tauthh', 'register screenshot guard failed: %{public}s', JSON.stringify(err));
@@ -907,7 +908,7 @@ struct Index {
     this.ensureHomeLoaded();
     let allowed: boolean = !AppLockGate.get().isLockedNow();
     if (!allowed) {
-      allowed = await AppLockGate.get().requestUnlock('打开扫一扫');
+      allowed = await AppLockGate.get().requestUnlock(t('打开扫一扫'));
     }
     if (!allowed || this.appLockLocked || !this.pageVisible || !this.windowReady) {
       return;
@@ -934,11 +935,11 @@ struct Index {
       this.getUIContext().getRouter().pushUrl({ url: 'pages/AddAccount', params: params })
         .catch((err: BusinessError) => {
           AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
-          this.showToast('无法打开扫一扫，请重试');
+          this.showToast(t('无法打开扫一扫，请重试'));
         });
     } catch (err) {
       AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
-      this.showToast('无法打开扫一扫，请重试');
+      this.showToast(t('无法打开扫一扫，请重试'));
     }
   }
 
@@ -982,7 +983,7 @@ struct Index {
       await this.refreshCodes(true);
     } catch (err) {
       const error = err as BusinessError;
-      this.errorText = '读取账号失败，请重试';
+      this.errorText = t('读取账号失败，请重试');
       // 允许下次回到前台/解锁时重试，而不是永久停在空列表。
       this.homeLoaded = false;
     } finally {
@@ -1036,16 +1037,16 @@ struct Index {
       }
       await setBackupPrompted(this.appContext());
       const options: AlertDialogParamWithButtons = {
-        title: '备份提醒',
-        message: '验证码只存在本机，手机丢失或重装将无法恢复。建议现在导出一份加密备份。',
+        title: t('备份提醒'),
+        message: t('验证码只存在本机，手机丢失或重装将无法恢复。建议现在导出一份加密备份。'),
         autoCancel: true,
         primaryButton: {
-          value: '稍后',
+          value: t('稍后'),
           action: () => {
           }
         },
         secondaryButton: {
-          value: '去备份',
+          value: t('去备份'),
           fontColor: $r('app.color.accent'),
           action: () => {
             this.pushPage('pages/Settings');
@@ -1114,7 +1115,7 @@ struct Index {
         this.updateCountdown(now, updatedCodes);
       }
     } catch (err) {
-      this.errorText = '生成验证码失败，请检查系统时间';
+      this.errorText = t('生成验证码失败，请检查系统时间');
     } finally {
       this.refreshing = false;
     }
@@ -1161,7 +1162,7 @@ struct Index {
       const group: HomeGroup<AccountRecord> = groups[g];
       const section: HomeSection = new HomeSection();
       section.key = group.key;
-      section.title = group.title;
+      section.title = group.pinned ? t('已置顶') : group.title;
       section.pinned = group.pinned;
 
       for (let k = 0; k < group.accounts.length; k++) {
@@ -1373,9 +1374,9 @@ struct Index {
     try {
       copySensitiveText(item.code);
       // 统一文案：不把验证码本身显示在任何提示里。
-      this.showToast('已复制验证码');
+      this.showToast(t('已复制验证码'));
     } catch (err) {
-      this.showToast('复制失败');
+      this.showToast(t('复制失败'));
     }
   }
 
@@ -1409,16 +1410,16 @@ struct Index {
     this.closeSwipeActions();
     const ids: string[] = [item.id];
     const options: AlertDialogParamWithButtons = {
-      title: '删除账号',
-      message: '确认删除该账号？删除后需重新扫码或手动添加。',
+      title: t('删除账号'),
+      message: t('确认删除该账号？删除后需重新扫码或手动添加。'),
       autoCancel: true,
       primaryButton: {
-        value: '取消',
+        value: t('取消'),
         action: () => {
         }
       },
       secondaryButton: {
-        value: '删除',
+        value: t('删除'),
         fontColor: $r('app.color.danger'),
         action: () => {
           this.removeAccounts(ids);
@@ -1438,16 +1439,16 @@ struct Index {
       ids.push(this.selectedIds[i]);
     }
     const options: AlertDialogParamWithButtons = {
-      title: '删除账号',
-      message: '确认删除选中的 ' + ids.length + ' 个账号？删除后需重新扫码或手动添加。',
+      title: t('删除账号'),
+      message: t('确认删除选中的 ') + ids.length + t(' 个账号？删除后需重新扫码或手动添加。'),
       autoCancel: true,
       primaryButton: {
-        value: '取消',
+        value: t('取消'),
         action: () => {
         }
       },
       secondaryButton: {
-        value: '删除',
+        value: t('删除'),
         fontColor: $r('app.color.danger'),
         action: () => {
           this.removeAccounts(ids);
@@ -1490,9 +1491,9 @@ struct Index {
       await this.reload();
       if (this.appLockLocked || revision !== this.lockRevision) return;
       if (failed === 0) {
-        this.showToast(removed > 1 ? '已删除 ' + removed + ' 个账号' : '已删除');
+        this.showToast(removed > 1 ? t('已删除 ') + removed + t(' 个账号') : t('已删除'));
       } else {
-        this.showToast('有 ' + failed + ' 个账号删除失败');
+        this.showToast(t('有 ') + failed + t(' 个账号删除失败'));
       }
     } finally {
       this.deleting = false;
@@ -1558,12 +1559,12 @@ struct Index {
     } catch (err) {
       this.pinnedIds = previous;
       this.rebuild(Date.now());
-      this.showToast('保存置顶状态失败');
+      this.showToast(t('保存置顶状态失败'));
       return;
     } finally {
       this.pinMutationInFlight = false;
     }
-    this.showToast(wasPinned ? '已取消置顶' : '已置顶');
+    this.showToast(wasPinned ? t('已取消置顶') : t('已置顶'));
   }
   /* #endregion */
 
@@ -1717,7 +1718,7 @@ struct Index {
   @LocalBuilder
   normalTopBar() {
     Row() {
-      this.glassIconButton($r('sys.symbol.gearshape'), '设置', () => {
+      this.glassIconButton($r('sys.symbol.gearshape'), t('设置'), () => {
         this.pushPage('pages/Settings');
       }, TITLE_CONTROL_SIZE, TITLE_CONTROL_ICON_SIZE, $r('app.color.text_primary'))
       Blank()
@@ -1733,8 +1734,8 @@ struct Index {
             .hitTestBehavior(HitTestMode.None)
           Row() {
             // 只显示图标；动作名称保留给屏幕朗读，不绘制视图标题。
-            this.viewSegment($r('sys.symbol.list_bullet'), '切换到列表', 'list')
-            this.viewSegment($r('sys.symbol.square_grid_2x2'), '切换到卡片', 'grid')
+            this.viewSegment($r('sys.symbol.list_bullet'), t('切换到列表'), 'list')
+            this.viewSegment($r('sys.symbol.square_grid_2x2'), t('切换到卡片'), 'grid')
           }
           .width(VIEW_SEGMENT_WIDTH * 2)
           .height(VIEW_SEGMENT_HEIGHT)
@@ -1759,7 +1760,7 @@ struct Index {
           .onActionCancel(() => { this.finishSelectorDrag(); })
       )
       Blank()
-      this.glassIconButton($r('sys.symbol.magnifyingglass'), '搜索', () => {
+      this.glassIconButton($r('sys.symbol.magnifyingglass'), t('搜索'), () => {
         this.toggleSearch();
       }, TITLE_CONTROL_SIZE, TITLE_CONTROL_ICON_SIZE, $r('app.color.text_primary'))
     }
@@ -1774,7 +1775,7 @@ struct Index {
   @LocalBuilder
   searchTopBar() {
     Row({ space: 8 }) {
-      Search({ value: this.keyword, placeholder: '搜索站点或账号' })
+      Search({ value: this.keyword, placeholder: t('搜索站点或账号') })
         .layoutWeight(1)
         .height(40)
         .borderRadius(20)
@@ -1790,7 +1791,7 @@ struct Index {
           this.keyword = value;
           this.rebuild(Date.now());
         })
-      this.glassIconButton($r('sys.symbol.xmark'), '关闭搜索', () => {
+      this.glassIconButton($r('sys.symbol.xmark'), t('关闭搜索'), () => {
         this.closeSearch();
       }, 44, 18, $r('app.color.text_primary'))
     }
@@ -1805,7 +1806,7 @@ struct Index {
   @Builder
   selectAllChip() {
     Row() {
-      Text(this.allVisibleSelected() ? '取消全选' : '全选')
+      Text(this.allVisibleSelected() ? t('取消全选') : t('全选'))
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
@@ -1827,7 +1828,7 @@ struct Index {
       this.selectAllVisible();
     })
     .accessibilityRole(AccessibilityRoleType.BUTTON)
-    .accessibilityText(this.allVisibleSelected() ? '取消全选' : '全选')
+    .accessibilityText(this.allVisibleSelected() ? t('取消全选') : t('全选'))
   }
 
   // 左侧退出，居中显示数量，右侧并列全选/取消全选与删除。
@@ -1835,20 +1836,20 @@ struct Index {
   selectionTopBar() {
     Row() {
       Stack({ alignContent: Alignment.Center }) {
-        Text('已选 ' + this.selectedIds.length + ' 项')
+        Text(t('已选 ') + this.selectedIds.length + t(' 项'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .maxLines(1)
           .hitTestBehavior(HitTestMode.None)
         Row({ space: 8 }) {
-          this.glassIconButton($r('sys.symbol.xmark'), '退出选择', () => {
+          this.glassIconButton($r('sys.symbol.xmark'), t('退出选择'), () => {
             this.exitSelection();
           }, 44, 18, $r('app.color.text_primary'))
           Blank()
           this.selectAllChip()
           this.glassIconButton(
-            $r('sys.symbol.trash'), '删除已选账号',
+            $r('sys.symbol.trash'), t('删除已选账号'),
             () => { this.confirmDeleteSelected(); },
             44, 20, this.selectedIds.length > 0 ? $r('app.color.danger') : $r('app.color.text_quaternary')
           )
@@ -1959,7 +1960,7 @@ struct Index {
       this.openingAddAccount = false;
       hilog.warn(0x0000, 'tauthh', 'add-account route failed: %{public}d', (err as BusinessError).code);
       if (this.pageVisible && this.isBottomAddVisible()) {
-        this.showToast('无法打开添加账号，请重试');
+        this.showToast(t('无法打开添加账号，请重试'));
       }
     }
   }
@@ -2041,7 +2042,7 @@ struct Index {
       .onClick(() => {
         this.openEdit(item.id);
       })
-      .accessibilityText('编辑账号')
+      .accessibilityText(t('编辑账号'))
 
       Row() {
         SymbolGlyph($r('sys.symbol.trash'))
@@ -2057,7 +2058,7 @@ struct Index {
       .onClick(() => {
         this.confirmDeleteAccount(item);
       })
-      .accessibilityText('删除账号')
+      .accessibilityText(t('删除账号'))
     }
     .width(SWIPE_END_LANE_WIDTH)
     .height('100%')
@@ -2085,7 +2086,7 @@ struct Index {
       .onClick(() => {
         this.togglePin(item, true);
       })
-      .accessibilityText(item.pinned ? '取消置顶' : '置顶账号')
+      .accessibilityText(item.pinned ? t('取消置顶') : t('置顶账号'))
     }
     .width(SWIPE_START_LANE_WIDTH)
     .height('100%')
@@ -2224,7 +2225,7 @@ struct Index {
   timeWarningBanner() {
     Row() {
       Row() {
-        Text('系统未开启自动时间校准，验证码可能不正确')
+        Text(t('系统未开启自动时间校准，验证码可能不正确'))
           .fontSize(12)
           .fontColor($r('app.color.danger_text'))
           .layoutWeight(1)
@@ -2242,11 +2243,11 @@ struct Index {
   @Builder
   emptyState() {
     Column({ space: 10 }) {
-      Text('还没有账号')
+      Text(t('还没有账号'))
         .fontSize(18)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
-      Text('点底部“添加账号”开始')
+      Text(t('点底部“添加账号”开始'))
         .fontSize(13)
         .fontColor($r('app.color.text_tertiary'))
     }
@@ -2260,10 +2261,10 @@ struct Index {
   @Builder
   noMatchState() {
     Column({ space: 10 }) {
-      Text('没有匹配的账号')
+      Text(t('没有匹配的账号'))
         .fontSize(15)
         .fontColor($r('app.color.text_secondary'))
-      Text('换个关键词试试')
+      Text(t('换个关键词试试'))
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
     }
@@ -2360,7 +2361,7 @@ struct Index {
     .onClick(() => {
       this.openAddAccount();
     })
-    .accessibilityText(this.openingAddAccount ? '正在打开添加账号' : '添加账号')
+    .accessibilityText(this.openingAddAccount ? t('正在打开添加账号') : t('添加账号'))
     .accessibilityLevel('yes')
   }
   /* #endregion */

@@ -110,3 +110,11 @@ scripts/test-all.sh / verify-all.sh # 全量回归
 docs/                               # 调研报告 + 开发文档
 research/                           # 调研子报告
 ```
+
+
+## 中英文文案维护
+
+- 应用业务文案统一调用 `t('中文原文')`，双语表 `app/entry/src/main/ets/lib/localeText.ts`；新增/修改可见文案时同步英文翻译。翻译只作用于应用自有文案或已知品牌显示名，不翻译用户输入的账号名称、密钥、协议标识及持久化流转数据。
+- 原生声明和少量系统组件资源维护在 `base/element/string.json`、`en/element/string.json` 和 `en_US/element/string.json`；两个英语资源目录保持对应，默认资源为简体中文。
+- 应用使用系统首选语言 API，冷启动确定有效语言；本地保存“跟随系统 / 简体中文 / English”的选择模式，因为系统 API 可能返回有效语言而不是原选择模式。切换后重新打开，避免旧业务异步回调产生混合文案。
+- `tools/localeText.test.mjs` 检查文案全覆盖、原生资源对等、语言选择持久与失败回滚、两种语言的 OTP 参数和备份字节一致性。参与 `scripts/test-all.sh` 全量门禁。

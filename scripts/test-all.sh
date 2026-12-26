@@ -125,6 +125,7 @@ NODE_TEST_FILES=(
   "tools/fileBytes.test.mjs"
   "tools/buildScripts.test.mjs"
   "tools/secureClipboard.test.mjs"
+  "tools/localeText.test.mjs"
 )
 NODE_TEST_EXISTING=()
 NODE_TEST_MISSING=0

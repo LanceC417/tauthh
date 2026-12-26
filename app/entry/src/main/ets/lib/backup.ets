@@ -7,6 +7,7 @@
  *   | ciphertext | hmacTag(32)
  * HMAC 覆盖 header + ciphertext，用于防篡改与错误口令提示。
  */
+import { t } from './localeText';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { StoredAccount, serializeVault, deserializeVault } from './totp';
 import { deviceHmac } from './hmac';
@@ -41,7 +42,7 @@ function randomBytes(length: number): Uint8Array {
       throw err as Error;
     }
   }
-  throw new Error('设备不支持备份加密所需的系统能力');
+  throw new Error(t('设备不支持备份加密所需的系统能力'));
 }
 
 /** 把 source 复制到 dest 的指定偏移。 */
@@ -112,7 +113,7 @@ async function deriveKeys(password: string, salt: Uint8Array, iterations: number
       throw err as Error;
     }
   }
-  throw new Error('设备不支持备份加密所需的系统能力');
+  throw new Error(t('设备不支持备份加密所需的系统能力'));
 }
 
 /** AES-256-CBC/PKCS7 加密。 */
@@ -141,9 +142,9 @@ async function aesEncrypt(key: Uint8Array, iv: Uint8Array, plaintext: Uint8Array
         throw err as Error;
       }
     }
-    throw new Error('设备不支持备份加密所需的系统能力');
+    throw new Error(t('设备不支持备份加密所需的系统能力'));
   }
-  throw new Error('设备不支持备份加密所需的系统能力');
+  throw new Error(t('设备不支持备份加密所需的系统能力'));
 }
 
 /** AES-256-CBC/PKCS7 解密。 */
@@ -172,9 +173,9 @@ async function aesDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Arra
         throw err as Error;
       }
     }
-    throw new Error('设备不支持备份加密所需的系统能力');
+    throw new Error(t('设备不支持备份加密所需的系统能力'));
   }
-  throw new Error('设备不支持备份加密所需的系统能力');
+  throw new Error(t('设备不支持备份加密所需的系统能力'));
 }
 
 /**
@@ -183,10 +184,10 @@ async function aesDecrypt(key: Uint8Array, iv: Uint8Array, ciphertext: Uint8Arra
  */
 export async function encryptBackup(password: string, accounts: StoredAccount[]): Promise<Uint8Array> {
   if (password.length < MIN_PASSWORD_LENGTH) {
-    throw new Error('备份密码至少 ' + MIN_PASSWORD_LENGTH + ' 位');
+    throw new Error(t('备份密码至少 ') + MIN_PASSWORD_LENGTH + t(' 位'));
   }
   if (accounts.length === 0) {
-    throw new Error('当前没有账号可备份');
+    throw new Error(t('当前没有账号可备份'));
   }
   const plaintext: Uint8Array = serializeVault(accounts);
   const salt: Uint8Array = randomBytes(SALT_LENGTH);
@@ -215,24 +216,24 @@ export async function encryptBackup(password: string, accounts: StoredAccount[])
  */
 export async function decryptBackup(password: string, data: Uint8Array): Promise<StoredAccount[]> {
   if (data.length < HEADER_LENGTH + TAG_LENGTH + 1) {
-    throw new Error('备份文件不完整');
+    throw new Error(t('备份文件不完整'));
   }
   if (data[0] !== MAGIC_0 || data[1] !== MAGIC_1 || data[2] !== MAGIC_2 || data[3] !== MAGIC_3) {
-    throw new Error('不是可识别的 .ahbk 备份文件');
+    throw new Error(t('不是可识别的 .ahbk 备份文件'));
   }
   if (data[4] !== FORMAT_VERSION) {
-    throw new Error('备份文件版本不支持');
+    throw new Error(t('备份文件版本不支持'));
   }
   const iterations: number = readU32(data, 5);
   if (iterations < 10000 || iterations > 2000000) {
-    throw new Error('备份文件 KDF 参数异常');
+    throw new Error(t('备份文件 KDF 参数异常'));
   }
   const salt: Uint8Array = data.slice(9, 9 + SALT_LENGTH);
   const iv: Uint8Array = data.slice(9 + SALT_LENGTH, 9 + SALT_LENGTH + IV_LENGTH);
   const cipherLength: number = readU32(data, 9 + SALT_LENGTH + IV_LENGTH);
   const expectedLength: number = HEADER_LENGTH + cipherLength + TAG_LENGTH;
   if (data.length !== expectedLength) {
-    throw new Error('备份文件长度异常');
+    throw new Error(t('备份文件长度异常'));
   }
   const ciphertext: Uint8Array = data.slice(HEADER_LENGTH, HEADER_LENGTH + cipherLength);
   const tag: Uint8Array = data.slice(HEADER_LENGTH + cipherLength);
@@ -242,7 +243,7 @@ export async function decryptBackup(password: string, data: Uint8Array): Promise
   const actualTag: Uint8Array = await deviceHmac('SHA256', keys.slice(32, 64),
     concatBytes([header, ciphertext]));
   if (!equalBytes(actualTag, tag)) {
-    throw new Error('密码错误或备份文件已损坏');
+    throw new Error(t('密码错误或备份文件已损坏'));
   }
   const plaintext: Uint8Array = await aesDecrypt(keys.slice(0, 32), iv, ciphertext);
   return deserializeVault(plaintext);

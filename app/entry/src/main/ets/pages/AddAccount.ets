@@ -16,6 +16,7 @@
 // 页面隐藏时用 pageVisible 丢弃延迟的隐私回调，避免覆盖其他页面。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -256,19 +257,19 @@ struct AddAccount {
     try {
       existing = await loadAllAccounts();
     } catch (err) {
-      this.errorText = '无法读取现有账号，尚未添加，请重试';
+      this.errorText = t('无法读取现有账号，尚未添加，请重试');
       return;
     }
     if (this.closing) {
       return;
     }
     if (this.appLockLocked || revision !== this.lockRevision) {
-      this.errorText = '应用已锁定，尚未添加，请解锁后重试';
+      this.errorText = t('应用已锁定，尚未添加，请解锁后重试');
       return;
     }
     const check: NewAccountCheck = checkNewAccount(existing, stored);
     if (check === 'exists') {
-      this.errorText = '该账号已存在';
+      this.errorText = t('该账号已存在');
       return;
     }
     if (check === 'conflict') {
@@ -283,16 +284,16 @@ struct AddAccount {
     const record: AccountRecord = stored.record;
     const revision: number = this.lockRevision;
     showPopupAlert(this.getUIContext(), {
-      title: '存在同名账号',
-      message: '已有同名账号，但密钥或参数不同，常见于网站重新设置了两步验证。'
-        + '继续会另存一份带新标记的账号，原账号不会被覆盖。请确认新验证码可用后，再删除旧的。',
+      title: t('存在同名账号'),
+      message: t('已有同名账号，但密钥或参数不同，常见于网站重新设置了两步验证。')
+        + t('继续会另存一份带新标记的账号，原账号不会被覆盖。请确认新验证码可用后，再删除旧的。'),
       primaryButton: {
-        value: '取消',
+        value: t('取消'),
         action: () => {
         }
       },
       secondaryButton: {
-        value: '另存',
+        value: t('另存'),
         action: () => {
           if (this.appLockLocked || this.lockRevision !== revision) return;
           record.account = copyName;
@@ -318,12 +319,12 @@ struct AddAccount {
     try {
       await addAccount(stored);
     } catch (err) {
-      this.errorText = '保存失败，请重试';
+      this.errorText = t('保存失败，请重试');
       return;
     }
     if (this.appLockLocked || this.closing || revision !== this.lockRevision) return;
     const record: AccountRecord = stored.record;
-    showPopupToast(this.getUIContext(), '已添加 ' + (record.issuer.length > 0 ? record.issuer : record.account));
+    showPopupToast(this.getUIContext(), t('已添加 ') + (record.issuer.length > 0 ? record.issuer : record.account));
     this.closePage();
   }
 
@@ -331,7 +332,7 @@ struct AddAccount {
   // 扫码期间上过锁（例如熄屏）且尚未解锁：不解析、不写入。
   private async handleScanValue(value: string): Promise<void> {
     if (this.appLockLocked) {
-      this.errorText = '应用已锁定，请解锁后重新扫描';
+      this.errorText = t('应用已锁定，请解锁后重新扫描');
       return;
     }
     const text: string = value.trim();
@@ -343,23 +344,23 @@ struct AddAccount {
           params: { googleMigrationUri: text, from: 'scan' }
         });
       } catch (err) {
-        this.errorText = '打开迁移导入失败，请稍后重试';
+        this.errorText = t('打开迁移导入失败，请稍后重试');
       }
       return;
     }
     if (text.indexOf('otpauth://') !== 0) {
-      this.errorText = '无法识别的二维码，请扫描网站两步验证设置里的二维码';
+      this.errorText = t('无法识别的二维码，请扫描网站两步验证设置里的二维码');
       return;
     }
     let parsed: ParsedOtpAuth;
     try {
       parsed = parseOtpAuthUriStrict(text);
     } catch (err) {
-      this.errorText = '二维码内容无法导入：' + (err as Error).message;
+      this.errorText = t('二维码内容无法导入：') + (err as Error).message;
       return;
     }
     if (parsed.type !== 'totp') {
-      this.errorText = '暂不支持 HOTP 类型验证码';
+      this.errorText = t('暂不支持 HOTP 类型验证码');
       return;
     }
     const record: AccountRecord = this.buildRecordFromParsed(parsed);
@@ -378,14 +379,14 @@ struct AddAccount {
     this.busy = true;
     this.errorText = '';
     const revision: number = this.lockRevision;
-    const flowToken: number = this.beginSystemFlow('添加账号扫码');
+    const flowToken: number = this.beginSystemFlow(t('添加账号扫码'));
     try {
       if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
         const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
         const atManager = abilityAccessCtrl.createAtManager();
         const permResult = await atManager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
         if (permResult.authResults.length === 0 || permResult.authResults[0] !== 0) {
-          this.errorText = '未授予相机权限，无法扫码';
+          this.errorText = t('未授予相机权限，无法扫码');
           return;
         }
         if (this.closing || this.appLockLocked || revision !== this.lockRevision) {
@@ -399,7 +400,7 @@ struct AddAccount {
           await this.handleScanValue(scanResult.originalValue);
         }
       } else {
-        this.errorText = '此设备不支持系统扫码，请手动添加';
+        this.errorText = t('此设备不支持系统扫码，请手动添加');
       }
     } catch (err) {
       const error: BusinessError = err as BusinessError;
@@ -408,7 +409,7 @@ struct AddAccount {
           this.closePage();
         }
       } else if (!this.closing) {
-        this.errorText = '扫码失败，请重试';
+        this.errorText = t('扫码失败，请重试');
       }
     } finally {
       this.endSystemFlow(flowToken);
@@ -425,7 +426,7 @@ struct AddAccount {
     this.choosingPhoto = true;
     this.errorText = '';
     const revision: number = this.lockRevision;
-    const flowToken: number = this.beginSystemFlow('从相册识别二维码');
+    const flowToken: number = this.beginSystemFlow(t('从相册识别二维码'));
     try {
       const value: string | null = await pickPhotoQr(false);
       if (value !== null && !this.closing && revision === this.lockRevision && !this.appLockLocked) {
@@ -471,11 +472,11 @@ struct AddAccount {
       const issuer: string = this.issuer.trim();
       const account: string = this.account.trim();
       if (issuer.length === 0 && account.length === 0) {
-        this.errorText = '请填写站点名称或账号';
+        this.errorText = t('请填写站点名称或账号');
         return;
       }
       if (this.secretText.trim().length === 0) {
-        this.errorText = '请填写密钥（Base32）';
+        this.errorText = t('请填写密钥（Base32）');
         return;
       }
       const secret: Uint8Array = base32Decode(this.secretText);
@@ -493,7 +494,7 @@ struct AddAccount {
       };
       await this.saveNew(stored);
     } catch (err) {
-      this.errorText = '保存失败，请检查密钥是否正确';
+      this.errorText = t('保存失败，请检查密钥是否正确');
     } finally {
       this.busy = false;
     }
@@ -516,7 +517,7 @@ struct AddAccount {
                 .width(32)
                 .height(32)
                 .color($r('app.color.accent'))
-              Text('正在打开扫一扫…')
+              Text(t('正在打开扫一扫…'))
                 .fontSize(14)
                 .fontColor($r('app.color.text_secondary'))
             }
@@ -532,7 +533,7 @@ struct AddAccount {
         .width('100%')
         .height('100%')
       }
-      .title(this.quickScanOpening ? '扫一扫' : '添加账号', this.titleBarOptions)
+      .title(this.quickScanOpening ? t('扫一扫') : t('添加账号'), this.titleBarOptions)
       .onShown(() => {
         this.startLauncherScanOnce();
       })
@@ -560,7 +561,7 @@ struct AddAccount {
   scanContent() {
     Scroll() {
       Column() {
-        Text('扫描网站两步验证二维码，也可从相册选图识别')
+        Text(t('扫描网站两步验证二维码，也可从相册选图识别'))
           .fontSize(15)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
@@ -581,7 +582,7 @@ struct AddAccount {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
 
-        Text('将二维码放入取景框内即可自动识别')
+        Text(t('将二维码放入取景框内即可自动识别'))
           .fontSize(12)
           .fontColor($r('app.color.text_tertiary'))
           .margin({ top: 14 })
@@ -597,7 +598,7 @@ struct AddAccount {
             .margin({ bottom: 10 })
         }
 
-        Button(this.busy && !this.choosingPhoto ? '正在打开相机…' : '扫描二维码')
+        Button(this.busy && !this.choosingPhoto ? t('正在打开相机…') : t('扫描二维码'))
           .width('100%')
           .height(52)
           .borderRadius(14)
@@ -609,7 +610,7 @@ struct AddAccount {
             this.scan();
           })
 
-        Button(this.choosingPhoto ? '正在识别…' : '从相册识别二维码', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(this.choosingPhoto ? t('正在识别…') : t('从相册识别二维码'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .width('100%')
           .constraintSize({ minHeight: 48 })
           .fontSize(16)
@@ -620,7 +621,7 @@ struct AddAccount {
             this.scanFromAlbum();
           })
 
-        Text('没有二维码？手动输入密钥')
+        Text(t('没有二维码？手动输入密钥'))
           .fontSize(14)
           .fontColor($r('app.color.accent'))
           .margin({ top: 16, bottom: 8 })
@@ -630,7 +631,7 @@ struct AddAccount {
             this.mode = 'manual';
           })
 
-        Text('从其他验证器导入（Google / 2FAS / Aegis 等）')
+        Text(t('从其他验证器导入（Google / 2FAS / Aegis 等）'))
           .fontSize(14)
           .fontColor($r('app.color.accent'))
           .margin({ top: 8, bottom: 20 })
@@ -656,8 +657,8 @@ struct AddAccount {
       Column({ space: 14 }) {
         Column({ space: 14 }) {
           Column({ space: 6 }) {
-            this.fieldLabel('站点名称')
-            TextInput({ placeholder: '例如 GitHub', text: this.issuer })
+            this.fieldLabel(t('站点名称'))
+            TextInput({ placeholder: t('例如 GitHub'), text: this.issuer })
               .height(44)
               .fontSize(14)
               .backgroundColor($r('app.color.input_bg'))
@@ -672,8 +673,8 @@ struct AddAccount {
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 6 }) {
-            this.fieldLabel('账号')
-            TextInput({ placeholder: '例如 you@example.com', text: this.account })
+            this.fieldLabel(t('账号'))
+            TextInput({ placeholder: t('例如 you@example.com'), text: this.account })
               .height(44)
               .fontSize(14)
               .backgroundColor($r('app.color.input_bg'))
@@ -688,8 +689,8 @@ struct AddAccount {
           .alignItems(HorizontalAlign.Start)
 
           Column({ space: 6 }) {
-            this.fieldLabel('密钥')
-            TextInput({ placeholder: '网站给出的那串字母和数字', text: this.secretText })
+            this.fieldLabel(t('密钥'))
+            TextInput({ placeholder: t('网站给出的那串字母和数字'), text: this.secretText })
               .height(44)
               .fontSize(14)
               .backgroundColor($r('app.color.input_bg'))
@@ -716,7 +717,7 @@ struct AddAccount {
             .padding({ left: 6 })
         }
 
-        Button(this.busy ? '保存中…' : '保存账号')
+        Button(this.busy ? t('保存中…') : t('保存账号'))
           .width('100%')
           .height(52)
           .borderRadius(14)
@@ -728,7 +729,7 @@ struct AddAccount {
             this.saveManual();
           })
 
-        Text('返回扫码')
+        Text(t('返回扫码'))
           .fontSize(14)
           .fontColor($r('app.color.accent'))
           .width('100%')

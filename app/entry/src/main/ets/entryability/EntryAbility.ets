@@ -3,7 +3,8 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, window } from '@kit.ArkUI';
 import { BusinessError, commonEventManager, deviceInfo, screenLock } from '@kit.BasicServicesKit';
-import { resourceManager } from '@kit.LocalizationKit';
+import { resourceManager, i18n } from '@kit.LocalizationKit';
+import { initializeUiLocale } from '../lib/localeText';
 import { getThemeMode, THEME_MODE_DARK, THEME_MODE_LIGHT } from '../lib/settings';
 import { hasAcceptedPrivacy, PRIVACY_ACCEPTED_EVENT } from '../lib/firstLaunchPrivacy';
 import { AppLockGate } from '../lib/appLockGate';
@@ -47,6 +48,11 @@ export default class EntryAbility extends UIAbility {
 
   /** 应用创建：跟随系统深浅色，并给安全区默认值，避免首帧跳动。 */
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    try {
+      initializeUiLocale(i18n.System.getAppPreferredLanguage(), i18n.System.getSystemLanguage());
+    } catch (_) {
+      initializeUiLocale('default', 'zh-Hans');
+    }
     // 首帧先跟随系统深浅色（页面颜色均已改为 app.color.* 主题资源）；
     // 用户保存的主题在 loadContent 之后由 applySavedColorMode 覆盖。
     try {

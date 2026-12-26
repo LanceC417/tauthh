@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 
 const PAGES = new URL('../app/entry/src/main/ets/pages/', import.meta.url);
 
@@ -19,6 +20,7 @@ export function createPage(pageName, methodNames, dependencies, fields) {
     return match[1];
   });
   const program = stripTypeScriptTypes('class Page {\n' + methods.join('\n') + '\n}\n');
+  dependencies = { t, ...dependencies };
   const keys = Object.keys(dependencies);
   const Page = new Function(...keys, program + '; return Page;')(...keys.map((key) => dependencies[key]));
   return Object.assign(new Page(), {

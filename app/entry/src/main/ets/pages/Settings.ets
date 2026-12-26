@@ -12,6 +12,7 @@
 // - 排序方式已从设置移除（首页固定按应用分组）；「清除所有账号」入口已移除。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
@@ -39,6 +40,8 @@ import {
   setScreenshotBlocked,
   getThemeMode,
   setThemeMode,
+  getLanguageModeSync,
+  setLanguageModeSync,
   normalizeThemeMode,
   THEME_MODE_SYSTEM,
   THEME_MODE_LIGHT,
@@ -142,15 +145,15 @@ struct BackupPasswordDialog {
 
   build() {
     Column({ space: 12 }) {
-      Text(this.mode === 'export' ? '设置备份密码' : '输入备份密码')
+      Text(this.mode === 'export' ? t('设置备份密码') : t('输入备份密码'))
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
-      Text('备份文件会用这个密码加密，至少 ' + backupMinPasswordLength() + ' 位。忘记密码将无法恢复备份。')
+      Text(t('备份文件会用这个密码加密，至少 ') + backupMinPasswordLength() + t(' 位。忘记密码将无法恢复备份。'))
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
         .textAlign(TextAlign.Center)
-      TextInput({ placeholder: '备份密码', text: this.input })
+      TextInput({ placeholder: t('备份密码'), text: this.input })
         .type(InputType.Password)
         .height(44)
         .fontSize(15)
@@ -166,7 +169,7 @@ struct BackupPasswordDialog {
           .fontColor($r('app.color.danger'))
       }
       Row() {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('取消'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.text_primary'))
@@ -180,7 +183,7 @@ struct BackupPasswordDialog {
           .color($r('app.color.text_tertiary'))
           .opacity(0.35)
           .hitTestBehavior(HitTestMode.None)
-        Button('确定', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('确定'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.accent'))
@@ -220,24 +223,24 @@ struct RestoreConfirmDialog {
 
   build() {
     Column({ space: 12 }) {
-      Text('恢复备份')
+      Text(t('恢复备份'))
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
-      Text('备份包含 ' + String(this.newCount + this.duplicateCount + this.conflictCount + this.invalidCount) + ' 个账号。')
+      Text(t('备份包含 ') + String(this.newCount + this.duplicateCount + this.conflictCount + this.invalidCount) + t(' 个账号。'))
         .fontSize(13)
         .fontColor($r('app.color.text_secondary'))
         .textAlign(TextAlign.Center)
-      Text('可新增 ' + String(this.newCount) + ' 个；密钥和参数完全重复的 '
-        + String(this.duplicateCount) + ' 个将跳过。'
-        + (this.invalidCount > 0 ? '另有 ' + String(this.invalidCount) + ' 个数据不完整或类型不支持，无法恢复。' : ''))
+      Text(t('可新增 ') + String(this.newCount) + t(' 个；密钥和参数完全重复的 ')
+        + String(this.duplicateCount) + t(' 个将跳过。')
+        + (this.invalidCount > 0 ? t('另有 ') + String(this.invalidCount) + t(' 个数据不完整或类型不支持，无法恢复。') : ''))
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
         .textAlign(TextAlign.Center)
       if (this.conflictCount > 0) {
         Column({ space: 6 }) {
           Row() {
-            Text('同名但密钥/参数不同：' + String(this.conflictCount) + ' 个')
+            Text(t('同名但密钥/参数不同：') + String(this.conflictCount) + t(' 个'))
               .fontSize(12)
               .fontColor($r('app.color.text_secondary'))
               .layoutWeight(1)
@@ -248,8 +251,8 @@ struct RestoreConfirmDialog {
           }
           .width('100%')
           Text(this.includeConflicts
-            ? '这些条目会作为新账号副本写入，已有账号不会被覆盖。'
-            : '默认不覆盖已有账号，这些条目将跳过。')
+            ? t('这些条目会作为新账号副本写入，已有账号不会被覆盖。')
+            : t('默认不覆盖已有账号，这些条目将跳过。'))
             .fontSize(12)
             .fontColor($r('app.color.text_tertiary'))
             .width('100%')
@@ -260,7 +263,7 @@ struct RestoreConfirmDialog {
         .borderRadius(10)
       }
       Row() {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('取消'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.text_primary'))
@@ -274,7 +277,7 @@ struct RestoreConfirmDialog {
           .color($r('app.color.text_tertiary'))
           .opacity(0.35)
           .hitTestBehavior(HitTestMode.None)
-        Button('恢复', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('恢复'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.accent'))
@@ -320,7 +323,7 @@ struct Settings {
   @State appLockEnabled: boolean = false;
   @State appLockReady: boolean = false;
   @State appLockSaving: boolean = false;
-  @State appLockFeedback: string = '正在读取应用锁状态…';
+  @State appLockFeedback: string = t('正在读取应用锁状态…');
   // 禁止截屏：默认开启；设置页本身不拦截截图，方便反馈问题
   @State screenshotBlocked: boolean = true;
   // 全局应用锁状态：锁定时本页先被 AppLockCover 遮蔽，同时清空待处理的备份文件/已解密账号/临时密码。
@@ -334,7 +337,7 @@ struct Settings {
   // Fallback is checked against the manifest by tools/check_project.py.
   @State appVersion: string = 'v0.5.7';
   private appBuild: number = 1000058;
-  @State lastBackupText: string = '尚未备份';
+  @State lastBackupText: string = t('尚未备份');
   @State autoTimeOn: boolean = true;
   @State themeMode: string = THEME_MODE_SYSTEM;
   @State languageMode: string = 'default';
@@ -473,9 +476,8 @@ struct Settings {
 
   onPageShow(): void {
     try {
-      const preferred = i18n.System.getAppPreferredLanguage();
-      this.languageMode = /^zh(?:-|$)/i.test(preferred) ? 'zh-Hans' :
-        (/^en(?:-|$)/i.test(preferred) ? 'en' : 'default');
+      this.languageMode = getLanguageModeSync(this.appContext(),
+        i18n.System.getAppPreferredLanguage(), i18n.System.getSystemLanguage());
     } catch (err) {
       hilog.warn(0x0000, 'tauthh', 'app language unavailable');
     }
@@ -544,7 +546,7 @@ struct Settings {
 
   private formatTime(timestamp: number): string {
     if (timestamp <= 0) {
-      return '尚未备份';
+      return t('尚未备份');
     }
     const date: Date = new Date(timestamp);
     return date.getFullYear() + '-' + this.pad2(date.getMonth() + 1) + '-' + this.pad2(date.getDate())
@@ -558,7 +560,7 @@ struct Settings {
       this.appLockReady = true;
       this.appLockFeedback = '';
     } catch (err) {
-      this.appLockFeedback = '无法读取应用锁状态，请重新打开设置';
+      this.appLockFeedback = t('无法读取应用锁状态，请重新打开设置');
     }
   }
 
@@ -579,7 +581,7 @@ struct Settings {
       const last: number = await getLastBackupAt(this.appContext());
       this.lastBackupText = this.formatTime(last);
     } catch (err) {
-      this.lastBackupText = '尚未备份';
+      this.lastBackupText = t('尚未备份');
     }
   }
 
@@ -638,10 +640,10 @@ struct Settings {
     this.resetRestorePlan();
     this.backupOperation = BackupOperation.Idle;
     if (exportInterrupted) {
-      this.statusText = '应用已锁定，未完成的备份已取消，请重新操作。';
+      this.statusText = t('应用已锁定，未完成的备份已取消，请重新操作。');
     } else if (interrupted) {
-      this.statusText = '应用已锁定，未完成的恢复已取消，请重新选择备份文件。';
-    } else if (this.statusText.indexOf('应用已锁定') !== 0) {
+      this.statusText = t('应用已锁定，未完成的恢复已取消，请重新选择备份文件。');
+    } else if (this.statusText.indexOf(t('应用已锁定')) !== 0) {
       this.statusText = '';
     }
   }
@@ -662,16 +664,16 @@ struct Settings {
     }
     this.screenshotBlocked = true;
     showPopupAlert(this.getUIContext(), {
-      title: '开启禁止截屏？',
-      message: '开启后，验证码页面会拦截截屏和录屏，防止验证码被截图泄露。二维码页面始终强制禁止截屏。',
+      title: t('开启禁止截屏？'),
+      message: t('开启后，验证码页面会拦截截屏和录屏，防止验证码被截图泄露。二维码页面始终强制禁止截屏。'),
       primaryButton: {
-        value: '取消',
+        value: t('取消'),
         action: () => {
           this.screenshotBlocked = false;
         }
       },
       secondaryButton: {
-        value: '开启',
+        value: t('开启'),
         fontColor: $r('app.color.accent'),
         action: () => {
           this.persistScreenshot(true);
@@ -688,7 +690,7 @@ struct Settings {
       this.screenshotBlocked = enabled;
     } catch (err) {
       this.screenshotBlocked = !enabled;
-      this.statusText = '保存设置失败，请重试';
+      this.statusText = t('保存设置失败，请重试');
     }
   }
 
@@ -700,44 +702,44 @@ struct Settings {
     }
     const previous: boolean = this.appLockEnabled;
     this.appLockSaving = true;
-    this.appLockFeedback = enabled ? '正在验证，尚未开启…' : '正在验证，尚未关闭…';
+    this.appLockFeedback = enabled ? t('正在验证，尚未开启…') : t('正在验证，尚未关闭…');
     let writeStarted: boolean = false;
     try {
-      const reason: string = enabled ? '开启 TauthH 应用锁' : '关闭 TauthH 应用锁';
-      const unchanged: string = enabled ? '应用锁未开启' : '应用锁仍开启';
+      const reason: string = enabled ? t('开启 TauthH 应用锁') : t('关闭 TauthH 应用锁');
+      const unchanged: string = enabled ? t('应用锁未开启') : t('应用锁仍开启');
       const generation: number = AppLockGate.get().unlockedGeneration();
       if (generation < 0) return;
       const authFlowToken: number = this.beginSystemFlow(reason);
-      let outcome: AppAuthOutcome = { ok: false, feedback: '无法打开系统验证' };
+      let outcome: AppAuthOutcome = { ok: false, feedback: t('无法打开系统验证') };
       try {
         outcome = await authenticateWithFeedback(reason);
       } finally {
         this.endSystemFlow(authFlowToken);
       }
       if (!outcome.ok || this.closing || generation !== AppLockGate.get().unlockedGeneration()) {
-        this.appLockFeedback = this.closing || outcome.ok ? '会话已变更，' + unchanged : outcome.feedback + '；' + unchanged;
+        this.appLockFeedback = this.closing || outcome.ok ? t('会话已变更，') + unchanged : outcome.feedback + t('；') + unchanged;
         return;
       }
-      this.appLockFeedback = '正在保存应用锁设置…';
+      this.appLockFeedback = t('正在保存应用锁设置…');
       writeStarted = true;
       await setAppLockEnabled(this.appContext(), enabled);
       if (generation !== AppLockGate.get().unlockedGeneration()) {
         // 偏好写入期间锁屏，不能让旧系统认证结果关闭新会话的应用锁。
         await setAppLockEnabled(this.appContext(), previous);
-        this.appLockFeedback = '会话已变更，' + unchanged;
+        this.appLockFeedback = t('会话已变更，') + unchanged;
         return;
       }
       AppLockGate.get().applySavedSetting(enabled);
       this.appLockEnabled = enabled;
-      this.appLockFeedback = enabled ? '应用锁已开启' : '应用锁已关闭';
+      this.appLockFeedback = enabled ? t('应用锁已开启') : t('应用锁已关闭');
     } catch (err) {
-      this.appLockFeedback = '设置应用锁失败，请重试';
+      this.appLockFeedback = t('设置应用锁失败，请重试');
       if (writeStarted) {
         try {
           await setAppLockEnabled(this.appContext(), previous);
         } catch (rollbackErr) {
           this.appLockReady = false;
-          this.appLockFeedback = '无法确认应用锁的保存状态，请重新打开应用';
+          this.appLockFeedback = t('无法确认应用锁的保存状态，请重新打开应用');
           AppLockGate.get().onSettingWriteUncertain();
         }
       }
@@ -757,12 +759,12 @@ struct Settings {
       }
       message = parts.join('\n');
     } catch (err) {
-      message = '无法读取许可文件，请重试。';
+      message = t('无法读取许可文件，请重试。');
     }
     showPopupDialog(this.getUIContext(), {
-      title: '开源许可',
+      title: t('开源许可'),
       message: message,
-      buttons: [{ text: '知道了', color: $r('app.color.accent') }]
+      buttons: [{ text: t('知道了'), color: $r('app.color.accent') }]
     }).catch(() => {
     });
   }
@@ -820,7 +822,7 @@ struct Settings {
   private submitExportPassword(password: string): Promise<PasswordSubmitResult> {
     if (password.length < backupMinPasswordLength()) {
       const invalid: PasswordSubmitResult = {
-        message: '备份密码至少 ' + backupMinPasswordLength() + ' 位',
+        message: t('备份密码至少 ') + backupMinPasswordLength() + t(' 位'),
         clearInput: false
       };
       return Promise.resolve(invalid);
@@ -837,7 +839,7 @@ struct Settings {
     if (this.appLockLocked || this.closing) return;
     const session: number = this.passwordSessionToken;
     this.backupOperation = BackupOperation.Export;
-    this.statusText = '正在加密备份…';
+    this.statusText = t('正在加密备份…');
     try {
       const accounts: StoredAccount[] = await loadAllAccounts();
       if (session !== this.passwordSessionToken || this.appLockLocked || this.closing) return;
@@ -854,27 +856,27 @@ struct Settings {
         // 默认目录不可用时退回系统文件选择器，避免备份流程完全失败。
         // 文件选择器属于系统 UI：登记系统流程，返回前台时不在选择器回调里重复认证。
         hilog.error(0x0000, 'tauthh', 'default backup dir failed: %{public}s', (dirErr as Error).message);
-        const flowToken: number = this.beginSystemFlow('选择备份保存位置');
+        const flowToken: number = this.beginSystemFlow(t('选择备份保存位置'));
         try {
           await saveBackupFile(this.appContext(), data,
             (): boolean => session === this.passwordSessionToken && !this.appLockLocked && !this.closing);
         } finally {
           this.endSystemFlow(flowToken);
         }
-        savedPath = '你选择的位置';
+        savedPath = t('你选择的位置');
       }
       await setLastBackupAt(this.appContext(), Date.now());
       if (session !== this.passwordSessionToken || this.appLockLocked || this.closing) return;
       this.lastBackupText = this.formatTime(Date.now());
-      this.statusText = '备份已保存到 ' + savedPath + '。请把文件另存到电脑或网盘。';
-      showPopupToast(this.getUIContext(), '备份已导出');
+      this.statusText = t('备份已保存到 ') + savedPath + t('。请把文件另存到电脑或网盘。');
+      showPopupToast(this.getUIContext(), t('备份已导出'));
     } catch (err) {
       if (session !== this.passwordSessionToken || this.appLockLocked || this.closing) return;
       const message: string = (err as Error).message;
-      if (message.indexOf('取消') >= 0 || message.indexOf('取消保存') >= 0) {
-        this.statusText = '已取消备份';
+      if (message.toLowerCase().indexOf(t('取消').toLowerCase()) >= 0 || message.toLowerCase().indexOf(t('取消保存').toLowerCase()) >= 0) {
+        this.statusText = t('已取消备份');
       } else {
-        this.statusText = '备份失败，请重试';
+        this.statusText = t('备份失败，请重试');
       }
     } finally {
       if (session === this.passwordSessionToken) {
@@ -893,7 +895,7 @@ struct Settings {
     this.statusText = '';
     this.wipePasswordSession();
     const session: number = this.passwordSessionToken;
-    const flowToken: number = this.beginSystemFlow('选择备份文件');
+    const flowToken: number = this.beginSystemFlow(t('选择备份文件'));
     try {
       const bytes: Uint8Array = await pickBackupFile(this.appContext());
       // 选文件期间上过锁或离开页面：丢弃结果，提示已由 handleLockedCleanup 写好。
@@ -904,8 +906,8 @@ struct Settings {
       this.importDialog.open();
     } catch (err) {
       const message: string = (err as Error).message;
-      if (session === this.passwordSessionToken && message.indexOf('未选择') < 0) {
-        this.statusText = '无法读取备份文件，请重试。';
+      if (session === this.passwordSessionToken && message.indexOf(t('未选择')) < 0) {
+        this.statusText = t('无法读取备份文件，请重试。');
       }
     } finally {
       this.endSystemFlow(flowToken);
@@ -923,7 +925,7 @@ struct Settings {
     const bytes: Uint8Array = this.pendingBackup;
     const token: number = this.passwordSessionToken;
     this.backupOperation = BackupOperation.Decrypt;
-    this.statusText = '正在解密备份…';
+    this.statusText = t('正在解密备份…');
     try {
       const restored: StoredAccount[] = await decryptBackup(password, bytes);
       // 解密期间用户取消 / 页面锁定 / 离开：结果整体作废，不写待恢复数据、不弹确认、
@@ -933,7 +935,7 @@ struct Settings {
         return { message: '', clearInput: true };
       }
       if (restored.length === 0) {
-        this.statusText = '备份中没有账号';
+        this.statusText = t('备份中没有账号');
         this.pendingBackup = null;
         this.passwordAccepted = true;
         const empty: PasswordSubmitResult = { message: '', clearInput: true };
@@ -948,9 +950,9 @@ struct Settings {
       if (token !== this.passwordSessionToken) {
         return { message: '', clearInput: true };
       }
-      this.statusText = '恢复失败，请重试';
+      this.statusText = t('恢复失败，请重试');
       const failed: PasswordSubmitResult = {
-        message: '密码错误或文件已损坏，请重试',
+        message: t('密码错误或文件已损坏，请重试'),
         clearInput: true
       };
       return failed;
@@ -981,7 +983,7 @@ struct Settings {
       if (token !== this.passwordSessionToken || this.closing) {
         return;
       }
-      this.statusText = '无法读取现有账号，尚未写入任何账号。请重试。';
+      this.statusText = t('无法读取现有账号，尚未写入任何账号。请重试。');
       this.clearRestoreSession();
       return;
     }
@@ -1005,12 +1007,12 @@ struct Settings {
   // 没有可写入条目时的说明：已存在与无法恢复要分开讲，不能把坏条目说成“已存在”。
   private nothingToRestoreText(plan: RestorePlan): string {
     if (plan.invalidCount === 0) {
-      return plan.duplicateCount > 0 ? '备份中的账号都已存在，无需恢复。' : '备份中没有可恢复的账号。';
+      return plan.duplicateCount > 0 ? t('备份中的账号都已存在，无需恢复。') : t('备份中没有可恢复的账号。');
     }
-    const invalid: string = String(plan.invalidCount) + ' 个条目数据不完整或类型不支持，无法恢复。';
+    const invalid: string = String(plan.invalidCount) + t(' 个条目数据不完整或类型不支持，无法恢复。');
     return plan.duplicateCount > 0
-      ? '备份中有 ' + String(plan.duplicateCount) + ' 个账号已存在；另有 ' + invalid
-      : '备份中有 ' + invalid;
+      ? t('备份中有 ') + String(plan.duplicateCount) + t(' 个账号已存在；另有 ') + invalid
+      : t('备份中有 ') + invalid;
   }
 
   // 真正恢复：写入前重新加载本机账号并复算计划（防止确认框展示后本机新增了账号）。
@@ -1026,7 +1028,7 @@ struct Settings {
     const includeConflicts: boolean = this.restoreIncludeConflicts;
     const token: number = this.passwordSessionToken;
     this.backupOperation = BackupOperation.Restore;
-    this.statusText = '正在恢复账号…';
+    this.statusText = t('正在恢复账号…');
     try {
       const existing: StoredAccount[] = await loadAllAccounts();
       if (token !== this.passwordSessionToken || this.closing) {
@@ -1091,28 +1093,28 @@ struct Settings {
       }
       let suffix: string = '';
       if (skippedDuplicates > 0) {
-        suffix = suffix + '，跳过 ' + skippedDuplicates + ' 个重复条目';
+        suffix = suffix + t('，跳过 ') + skippedDuplicates + t(' 个重复条目');
       }
       if (skippedInvalid > 0) {
-        suffix = suffix + '，' + skippedInvalid + ' 个无法恢复';
+        suffix = suffix + t('，') + skippedInvalid + t(' 个无法恢复');
       }
       if (skippedConflicts > 0) {
-        suffix = suffix + '，未覆盖 ' + skippedConflicts + ' 个同名账号';
+        suffix = suffix + t('，未覆盖 ') + skippedConflicts + t(' 个同名账号');
       }
       if (failed > 0) {
-        suffix = suffix + '，失败 ' + failed + ' 个';
+        suffix = suffix + t('，失败 ') + failed + t(' 个');
       }
       if (token !== this.passwordSessionToken || this.closing || this.appLockLocked) {
-        this.statusText = '应用已锁定，恢复已中断：已恢复 ' + imported + ' 个账号' +
+        this.statusText = t('应用已锁定，恢复已中断：已恢复 ') + imported + t(' 个账号') +
           (imported < plan.writableCount
-            ? '。重新恢复同一份备份即可补齐，已恢复的会自动跳过。' : '。');
+            ? t('。重新恢复同一份备份即可补齐，已恢复的会自动跳过。') : t('。'));
         return;
       }
-      this.statusText = '已恢复 ' + imported + ' 个账号' + suffix;
-      showPopupToast(this.getUIContext(), '已恢复 ' + imported + ' 个账号' + suffix);
+      this.statusText = t('已恢复 ') + imported + t(' 个账号') + suffix;
+      showPopupToast(this.getUIContext(), t('已恢复 ') + imported + t(' 个账号') + suffix);
     } catch (err) {
       if (token === this.passwordSessionToken) {
-        this.statusText = '恢复失败：' + (err as Error).message;
+        this.statusText = t('恢复失败：') + (err as Error).message;
       }
     } finally {
       if (token === this.passwordSessionToken) {
@@ -1152,8 +1154,8 @@ struct Settings {
         .renderingStrategy(SymbolRenderingStrategy.SINGLE)
     }
     .width('100%')
-    .height(52)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: 52 })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .onClick(action)
   }
 
@@ -1162,10 +1164,10 @@ struct Settings {
   backupActionRow(isRestore: boolean) {
     Row() {
       Text(isRestore
-        ? (this.backupOperation === BackupOperation.ChooseRestoreFile ? '正在选择备份文件…'
-          : this.backupOperation === BackupOperation.Decrypt ? '正在解密备份…'
-          : this.backupOperation === BackupOperation.Restore ? '正在恢复账号…' : '从备份恢复')
-        : (this.backupOperation === BackupOperation.Export ? '正在备份账号…' : '备份账号'))
+        ? (this.backupOperation === BackupOperation.ChooseRestoreFile ? t('正在选择备份文件…')
+          : this.backupOperation === BackupOperation.Decrypt ? t('正在解密备份…')
+          : this.backupOperation === BackupOperation.Restore ? t('正在恢复账号…') : t('从备份恢复'))
+        : (this.backupOperation === BackupOperation.Export ? t('正在备份账号…') : t('备份账号')))
         .fontSize(15)
         .fontColor($r('app.color.text_primary'))
         .layoutWeight(1)
@@ -1268,7 +1270,7 @@ struct Settings {
     Divider().color($r('sys.color.comp_divider')).strokeWidth(0.5).margin({ left: 16, right: 16 })
     this.appearanceRow($r('app.string.appearance_language'), [
       { key: 'default', label: $r('app.string.appearance_system') },
-      { key: 'zh-Hans', label: '简体中文' },
+      { key: 'zh-Hans', label: t('简体中文') },
       { key: 'en', label: 'English' }
     ], this.languageMode, false)
   }
@@ -1277,18 +1279,22 @@ struct Settings {
     if (language === this.languageMode) {
       return;
     }
+    const previous: string = this.languageMode;
+    let saved: boolean = false;
     try {
+      setLanguageModeSync(this.appContext(), language);
+      saved = true;
       i18n.System.setAppPreferredLanguage(language);
     } catch (err) {
+      if (saved) {
+        try { setLanguageModeSync(this.appContext(), previous); } catch (_) {}
+      }
       showPopupToast(this.getUIContext(),
-        this.appearanceAccessibleName($r('app.string.appearance_language_failed')) || '切换语言失败，请重试');
+        this.appearanceAccessibleName($r('app.string.appearance_language_failed')) || t('切换语言失败，请重试'));
       return;
     }
     this.languageMode = language;
-    if (language === 'default') {
-      showPopupToast(this.getUIContext(),
-        this.appearanceAccessibleName($r('app.string.appearance_system_restart')) || '跟随系统将在重启后生效');
-    }
+    showPopupToast(this.getUIContext(), t('语言设置将在重新打开应用后生效'));
   }
 
   private themeColorMode(mode: string): ConfigurationConstant.ColorMode {
@@ -1324,7 +1330,7 @@ struct Settings {
       await setThemeMode(this.appContext(), normalized);
     } catch (err) {
       this.themeMode = previous;
-      this.statusText = '保存主题设置失败，请重试';
+      this.statusText = t('保存主题设置失败，请重试');
       return;
     }
     try {
@@ -1341,7 +1347,7 @@ struct Settings {
       } catch (rollbackErr) {
         // 回滚应用颜色失败时至少 UI 已回到原值。
       }
-      this.statusText = '切换主题失败，请重试';
+      this.statusText = t('切换主题失败，请重试');
     }
   }
 
@@ -1350,10 +1356,10 @@ struct Settings {
   screenshotRow() {
     Row() {
       Column({ space: 3 }) {
-        Text('禁止截屏')
+        Text(t('禁止截屏'))
           .fontSize(15)
           .fontColor($r('app.color.text_primary'))
-        Text('验证码页面不允许截屏和录屏；关闭后即可截图。')
+        Text(t('验证码页面不允许截屏和录屏；关闭后即可截图。'))
           .fontSize(12)
           .fontColor($r('app.color.text_tertiary'))
           .maxLines(2)
@@ -1374,11 +1380,11 @@ struct Settings {
   appLockRow() {
     Row() {
       Column({ space: 3 }) {
-        Text('应用锁')
+        Text(t('应用锁'))
           .fontSize(15)
           .fontColor($r('app.color.text_primary'))
         Text(this.appLockFeedback.length > 0 ? this.appLockFeedback :
-          '打开应用或回到前台时验证指纹 / 人脸 / 锁屏密码。')
+          t('打开应用或回到前台时验证指纹 / 人脸 / 锁屏密码。'))
           .fontSize(12)
           .fontColor($r('app.color.text_tertiary'))
           .maxLines(2)
@@ -1399,7 +1405,7 @@ struct Settings {
   @Builder
   lastBackupRow() {
     Row() {
-      Text('上次备份')
+      Text(t('上次备份'))
         .fontSize(15)
         .fontColor($r('app.color.text_primary'))
         .layoutWeight(1)
@@ -1442,9 +1448,9 @@ struct Settings {
         this.closePage();
       })
       .accessibilityRole(AccessibilityRoleType.BUTTON)
-      .accessibilityText('返回')
+      .accessibilityText(t('返回'))
       .accessibilityLevel('yes')
-      Text('设置')
+      Text(t('设置'))
         .fontSize(24)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.text_primary'))
@@ -1498,7 +1504,7 @@ struct Settings {
             }
 
             // 安全：防截屏、应用锁
-            this.sectionLabel('安全')
+            this.sectionLabel(t('安全'))
             Column() {
               this.screenshotRow()
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
@@ -1509,16 +1515,16 @@ struct Settings {
             .borderRadius(16)
 
             // 关于：版本、隐私政策与运行信息
-            this.sectionLabel('关于')
+            this.sectionLabel(t('关于'))
             Column() {
-              this.staticRow('版本号', this.appVersion)
-              this.staticRow('技术栈', 'ArkTS · ArkUI')
-              this.staticRow('数据与网络', '仅本机不联网')
+              this.staticRow(t('版本号'), this.appVersion)
+              this.staticRow(t('技术栈'), 'ArkTS · ArkUI')
+              this.staticRow(t('数据与网络'), t('仅本机不联网'))
               Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
-              this.actionRow('隐私政策', false, () => {
+              this.actionRow(t('隐私政策'), false, () => {
                 this.getUIContext().getRouter().pushUrl({ url: 'pages/Privacy' });
               })
-              this.actionRow('开源许可', false, () => {
+              this.actionRow(t('开源许可'), false, () => {
                 this.showLicenses();
               })
             }

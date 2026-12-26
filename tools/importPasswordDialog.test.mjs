@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 // Exercise ImportPasswordDialog's real invocation lifecycle, without loading ArkUI.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,7 +13,7 @@ const methods = ['aboutToAppear', 'aboutToDisappear', 'handleCancel', 'handleCon
   return found[1];
 });
 const program = stripTypeScriptTypes('class Password {\n' + methods.join('\n') + '\n}');
-const Password = new Function(program + '; return Password;')();
+const Password = new Function('t', program + '; return Password;')(t);
 function setup() {
   let calls = 0;
   let closes = 0;

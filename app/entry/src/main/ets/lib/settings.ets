@@ -12,6 +12,7 @@
  *   - 每个导出函数都把 preferences 调用包在 try 里：调用点能安全 await，
  *     同时失败仍然原样抛出，调用方现有的 catch 分支（"保存失败，请重试"等）行为不变。
  */
+import { t, resolveLanguageMode } from './localeText';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
@@ -24,6 +25,7 @@ const KEY_BACKUP_PROMPTED: string = 'backupPrompted';
 const KEY_SCREENSHOT_BLOCK: string = 'screenshotBlocked';
 const KEY_BACKUP_DIR_URI: string = 'backupDirUri';
 const KEY_THEME_MODE: string = 'themeMode';
+const KEY_LANGUAGE_MODE: string = 'languageMode';
 
 export const SORT_MODE_ISSUER: string = 'issuer';
 export const SORT_MODE_NAME: string = 'name';
@@ -49,12 +51,12 @@ export function normalizeSortMode(value: string): string {
 export function sortModeLabel(mode: string): string {
   const normalized: string = normalizeSortMode(mode);
   if (normalized === SORT_MODE_NAME) {
-    return '按名称';
+    return t('按名称');
   }
   if (normalized === SORT_MODE_CUSTOM) {
-    return '自定义顺序';
+    return t('自定义顺序');
   }
-  return '按应用分组';
+  return t('按应用分组');
 }
 
 /** 归一化主题值：只认 system / light / dark，其它一律跟随系统。 */
@@ -69,12 +71,12 @@ export function normalizeThemeMode(value: string): string {
 export function themeModeLabel(mode: string): string {
   const normalized: string = normalizeThemeMode(mode);
   if (normalized === THEME_MODE_LIGHT) {
-    return '浅色';
+    return t('浅色');
   }
   if (normalized === THEME_MODE_DARK) {
-    return '深色';
+    return t('深色');
   }
-  return '跟随系统';
+  return t('跟随系统');
 }
 
 /** 同步读取应用锁开关：冷启动首帧前决定是否遮蔽，避免关闭应用锁时闪一下锁屏层。 */
@@ -255,6 +257,29 @@ export async function setThemeMode(context: common.UIAbilityContext, mode: strin
     const store: preferences.Preferences = await preferences.getPreferences(context, STORE_NAME);
     await store.put(KEY_THEME_MODE, normalizeThemeMode(mode));
     await store.flush();
+  } catch (err) {
+    throw err as Error;
+  }
+}
+
+
+/** Preserve the selected mode separately from the native API's effective language. */
+export function getLanguageModeSync(context: common.UIAbilityContext, preferred: string, system: string): string {
+  try {
+    const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: STORE_NAME });
+    const saved = store.getSync(KEY_LANGUAGE_MODE, '');
+    return resolveLanguageMode(typeof saved === 'string' ? saved : '', preferred, system);
+  } catch (err) {
+    throw err as Error;
+  }
+}
+
+export function setLanguageModeSync(context: common.UIAbilityContext, mode: string): void {
+  if (mode !== 'default' && mode !== 'zh-Hans' && mode !== 'en') throw new Error('Invalid language mode');
+  try {
+    const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: STORE_NAME });
+    store.putSync(KEY_LANGUAGE_MODE, mode);
+    store.flushSync();
   } catch (err) {
     throw err as Error;
   }

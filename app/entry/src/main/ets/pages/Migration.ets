@@ -5,6 +5,7 @@
 // 进度存 preferences，不上传、不联网。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import {
@@ -37,7 +38,7 @@ struct Migration {
   @State doneCount: number = 0;
   @State preflightDoneCount: number = 0;
   @State ready: boolean = false;
-  private categoryList: string[] = ['开发与云', 'AI 服务', '根账号', '金融支付', '企业/基础设施', '其他'];
+  private categoryList: string[] = [t('开发与云'), t('AI 服务'), t('根账号'), t('金融支付'), t('企业/基础设施'), t('其他')];
   // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
   private pathStack: NavPathStack = new NavPathStack();
   private destinationPushed: boolean = false;
@@ -172,7 +173,7 @@ struct Migration {
     try {
       await saveDoneKeys(this.appContext(), doneKeys);
     } catch (err) {
-      showPopupToast(this.getUIContext(), '进度保存失败');
+      showPopupToast(this.getUIContext(), t('进度保存失败'));
     }
   }
 
@@ -198,18 +199,18 @@ struct Migration {
     try {
       await savePreflightDoneKeys(this.appContext(), keys);
     } catch (err) {
-      showPopupToast(this.getUIContext(), '检查项保存失败');
+      showPopupToast(this.getUIContext(), t('检查项保存失败'));
     }
   }
 
   // 展示某个站点的离线迁移步骤文案。
   private showGuide(site: MigrationSite): void {
     showPopupDialog(this.getUIContext(), {
-      title: site.name + ' · 迁移步骤',
+      title: site.name + t(' · 迁移步骤'),
       message: siteGuide(site.key),
       buttons: [
         {
-          text: '知道了',
+          text: t('知道了'),
           color: $r('app.color.accent')
         }
       ]
@@ -220,15 +221,15 @@ struct Migration {
   // 重置勾选进度；只清迁移记录，不影响已迁移的账号。
   private resetProgress(): void {
     showPopupAlert(this.getUIContext(), {
-      title: '重置迁移进度',
-      message: '所有勾选（含迁移前检查）将被清除，已迁移的账号不受影响。',
+      title: t('重置迁移进度'),
+      message: t('所有勾选（含迁移前检查）将被清除，已迁移的账号不受影响。'),
       primaryButton: {
-        value: '取消',
+        value: t('取消'),
         action: () => {
         }
       },
       secondaryButton: {
-        value: '重置',
+        value: t('重置'),
         fontColor: $r('app.color.danger'),
         action: () => {
           this.resetAll();
@@ -260,7 +261,7 @@ struct Migration {
     } catch (err) {
       // ignore
     }
-    showPopupToast(this.getUIContext(), '已重置');
+    showPopupToast(this.getUIContext(), t('已重置'));
   }
 
   /* #endregion */
@@ -314,7 +315,7 @@ struct Migration {
         .onClick(() => {
           this.toggleSiteByKey(site.key);
         })
-      Text('步骤')
+      Text(t('步骤'))
         .fontSize(12)
         .fontColor($r('app.color.accent'))
         .padding({ left: 8, right: 4, top: 4, bottom: 4 })
@@ -339,13 +340,13 @@ struct Migration {
         Column() {
           // 说明卡片
           Column({ space: 8 }) {
-            Text('Authy 不支持导出，迁移需要逐站重绑：')
+            Text(t('Authy 不支持导出，迁移需要逐站重绑：'))
               .fontSize(13)
               .fontColor($r('app.color.text_secondary'))
-            Text('旧 iPhone 打开 Authy → 登录站点 → 关闭 2FA → 重新开启 → 用 TauthH 扫一扫 → 用新码登录验证 → 保存恢复码。')
+            Text(t('旧 iPhone 打开 Authy → 登录站点 → 关闭 2FA → 重新开启 → 用 TauthH 扫一扫 → 用新码登录验证 → 保存恢复码。'))
               .fontSize(13)
               .fontColor($r('app.color.text_secondary'))
-            Text('建议先拿一个低风险账号走完整流程，确认双端验证码一致后，再迁移 GitHub / OpenAI / 银行等关键账号。点「步骤」可看每个站点的操作路径。')
+            Text(t('建议先拿一个低风险账号走完整流程，确认双端验证码一致后，再迁移 GitHub / OpenAI / 银行等关键账号。点「步骤」可看每个站点的操作路径。'))
               .fontSize(12)
               .fontColor($r('app.color.text_tertiary'))
           }
@@ -357,12 +358,12 @@ struct Migration {
 
           // 迁移前检查清单
           Row() {
-            Text('迁移前检查 ' + this.preflightDoneCount + ' / ' + this.preflight.length)
+            Text(t('迁移前检查 ') + this.preflightDoneCount + ' / ' + this.preflight.length)
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_body'))
               .layoutWeight(1)
-            Text('重置')
+            Text(t('重置'))
               .fontSize(13)
               .fontColor($r('app.color.accent'))
               .onClick(() => {
@@ -373,7 +374,7 @@ struct Migration {
           .margin({ top: 18, bottom: 6 })
 
           if (this.preflightDoneCount < this.preflight.length) {
-            Text('建议全部确认后再迁移关键账号（恢复码是最后的保险）')
+            Text(t('建议全部确认后再迁移关键账号（恢复码是最后的保险）'))
               .fontSize(11)
               .fontColor($r('app.color.warning_text'))
               .width('100%')
@@ -386,7 +387,7 @@ struct Migration {
 
           // 站点迁移清单 + 总进度条
           Row() {
-            Text('站点迁移清单 ' + this.doneCount + ' / ' + this.sites.length)
+            Text(t('站点迁移清单 ') + this.doneCount + ' / ' + this.sites.length)
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.text_body'))
@@ -417,7 +418,7 @@ struct Migration {
           }, (category: string) => category)
 
           // 复用添加账号页的扫码入口处理 Google Authenticator 迁移码
-          Button('扫码导入 Google Authenticator 迁移码')
+          Button(t('扫码导入 Google Authenticator 迁移码'))
             .width('100%')
             .height(44)
             .margin({ top: 24 })
@@ -429,7 +430,7 @@ struct Migration {
               });
             })
 
-          Text('勾选进度与检查项只存在本机，用于记录迁移状态；TauthH 不上传任何数据。')
+          Text(t('勾选进度与检查项只存在本机，用于记录迁移状态；TauthH 不上传任何数据。'))
             .fontSize(11)
             .fontColor($r('app.color.text_quaternary'))
             .margin({ top: 16, bottom: 32 })
@@ -454,7 +455,7 @@ struct Migration {
       NavDestination() {
         this.pageContent()
       }
-      .title('迁移助手', this.titleBarOptions)
+      .title(t('迁移助手'), this.titleBarOptions)
       .hideBackButton(false)
       .onBackPressed(() => {
         this.closePage();

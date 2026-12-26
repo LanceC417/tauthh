@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 // Exercise the real scan coordinator with fake ScanKit responses and no account writes.
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -25,7 +26,7 @@ function create() {
   let photo = null;
   let accounts = [];
   let reads = 0;
-  const deps = { ...totp, canIUse: () => true,
+  const deps = { t, ...totp, canIUse: () => true,
     abilityAccessCtrl: { createAtManager: () => ({ requestPermissionsFromUser: async () => ({ authResults: [0] }) }) },
     scanBarcode: { startScanForResult: () => scan() }, scanCore: { ScanType: { ALL: 0 } },
     loadAllAccounts: async () => { reads++; return accounts; }, NATIVE_SCAN_CANCELED: 1000500002,

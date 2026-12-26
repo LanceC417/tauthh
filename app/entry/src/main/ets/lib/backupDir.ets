@@ -10,6 +10,7 @@
  *   2. DOWNLOAD 模式 picker：优先 Download/TauthH，其次系统给应用的 Download 目录；
  *   3. 写入时先试 URI，失败再试沙箱路径（不同 ROM 支持程度不同）。
  */
+import { t } from './localeText';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -136,7 +137,7 @@ function fileStamp(now: Date): string {
 /** 把目录 URI 转成用户可读的「下载/TauthH」；不暴露完整沙箱路径。 */
 export function backupDirLabel(dirUri: string): string {
   if (dirUri.length === 0) {
-    return '下载/' + DIR_NAME;
+    return t('下载/') + DIR_NAME;
   }
   const path: string = toSandboxPath(dirUri);
   const marker: string = '/Download/';
@@ -150,7 +151,7 @@ export function backupDirLabel(dirUri: string): string {
   if (relative === BUNDLE_DIR_NAME) {
     relative = DIR_NAME;
   }
-  return relative.length > 0 ? '下载/' + relative : '下载/' + DIR_NAME;
+  return relative.length > 0 ? t('下载/') + relative : t('下载/') + DIR_NAME;
 }
 
 /**
@@ -175,7 +176,7 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
     const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
     options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
     options.newFileNames = [PLACEHOLDER_NAME];
-    const token: number = AppLockGate.get().beginSystemFlow('获取默认备份目录');
+    const token: number = AppLockGate.get().beginSystemFlow(t('获取默认备份目录'));
     let uris: Array<string>;
     try {
       uris = await documentPicker.save(options);
@@ -183,11 +184,11 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
       AppLockGate.get().endSystemFlow(token);
     }
     if (uris.length === 0) {
-      throw new Error('未获得默认备份目录授权');
+      throw new Error(t('未获得默认备份目录授权'));
     }
     saved = uris[0];
   } else {
-    throw new Error('设备不支持默认备份目录选择');
+    throw new Error(t('设备不支持默认备份目录选择'));
   }
   const saveIsDir: boolean = await isDirectory(saved);
   const savedParent: string = parentOf(saved);
@@ -234,7 +235,7 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
     await removePlaceholder(saved);
   }
   if (resolved.length === 0) {
-    throw new Error('无法创建或访问默认备份目录');
+    throw new Error(t('无法创建或访问默认备份目录'));
   }
   hilog.info(0x0000, TAG, 'backup dir resolved: %{public}s', backupDirLabel(resolved));
   await setBackupDirUri(context, resolved);
@@ -248,7 +249,7 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
 export async function saveBackupToDefaultDir(context: common.UIAbilityContext,
   data: Uint8Array, isCurrent: () => boolean = (): boolean => true): Promise<BackupFileResult> {
   const dirUri: string = await ensureBackupDir(context);
-  if (!isCurrent()) throw new Error('备份会话已取消');
+  if (!isCurrent()) throw new Error(t('备份会话已取消'));
   const now: Date = new Date();
   const fileName: string = 'TauthH-backup-' + fileStamp(now) + '-' + String(now.getMilliseconds()).padStart(3, '0') + '.ahbk';
   const uriTarget: string = dirUri + '/' + encodeURIComponent(fileName);
@@ -259,7 +260,7 @@ export async function saveBackupToDefaultDir(context: common.UIAbilityContext,
   }
   let lastError: Error | null = null;
   for (let i = 0; i < targets.length; i++) {
-    if (!isCurrent()) throw new Error('备份会话已取消');
+    if (!isCurrent()) throw new Error(t('备份会话已取消'));
     try {
       writeAllBytes(targets[i], data);
       hilog.info(0x0000, TAG, 'backup written: %{public}s', fileName);
@@ -274,5 +275,5 @@ export async function saveBackupToDefaultDir(context: common.UIAbilityContext,
       hilog.error(0x0000, TAG, 'backup write failed: %{public}s', (err as Error).message);
     }
   }
-  throw new Error(lastError !== null ? lastError.message : '写入默认备份目录失败');
+  throw new Error(lastError !== null ? lastError.message : t('写入默认备份目录失败'));
 }

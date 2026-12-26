@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -47,7 +48,7 @@ test('系统确认框不随应用锁关闭：锁定时点确认按取消处理�
   let locked = false;
   let generation = 1;
   const deps = {
-    DialogButtonStyle: {}, Color: {}, BlurStyle: {}, $r: () => '', deviceInfo: { apiAvailable: () => false },
+    t,    DialogButtonStyle: {}, Color: {}, BlurStyle: {}, $r: () => '', deviceInfo: { apiAvailable: () => false },
     dialogMaterial: () => undefined, dialogWidth: () => 0, showPopupToast: (_, text) => log.push(text),
     AppLockGate: { get: () => ({ unlockedGeneration: () => locked ? -1 : generation }) }
   };

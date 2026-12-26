@@ -2,6 +2,7 @@
  * 整文件读写。系统接口允许一次只处理一部分，这里循环到写满 / 读满为止；
  * 备份文件残缺比失败更糟（用户以为备份成功），所以任何不完整都抛错。
  */
+import { t } from './localeText';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
 /** 覆盖写入一个文件并核对落盘大小；失败时删掉残缺文件再抛错。 */
@@ -32,7 +33,7 @@ export function writeAllBytes(target: string, data: Uint8Array): void {
     }
   }
   if (!complete) {
-    throw new Error('备份文件写入不完整');
+    throw new Error(t('备份文件写入不完整'));
   }
 }
 
@@ -49,7 +50,7 @@ export function readAllBytes(fd: number, size: number): Uint8Array {
       throw err as Error;
     }
     if (count <= 0) {
-      throw new Error('备份文件读取不完整');
+      throw new Error(t('备份文件读取不完整'));
     }
     result.set(new Uint8Array(chunk, 0, count), offset);
     offset = offset + count;

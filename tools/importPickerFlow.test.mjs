@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 // Test the real Import.ets coordinator with a synthetic picker result and actual local parser.
 // This does not exercise DocumentViewPicker, permissions, or native device crypto.
 import { readFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ const text = 'otpauth://totp/Fixture%3AQA?secret=JBSWY3DPEHPK3PXP&issuer=Fixture
 const fixture = { text, name: 'fixture.txt' };
 
 function context(picker, reader = async () => []) {
-  const dependencies = { ...totp, pickImportFile: picker, loadAllAccounts: reader };
+  const dependencies = { t, ...totp, pickImportFile: picker, loadAllAccounts: reader };
   const keys = Object.keys(dependencies);
   const Coordinator = new Function(...keys, program + '; return Coordinator;')(...keys.map((key) => dependencies[key]));
   return Object.assign(new Coordinator(), {

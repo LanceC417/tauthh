@@ -13,6 +13,7 @@
  * - Settings/Import/Index 等页面在 aboutToAppear 里 registerCleanup、aboutToDisappear 里 unregisterCleanup；
  * - 页面自行在根节点放 AppLockCover()，由 AppStorage 'appLockLocked' 驱动遮蔽。
  */
+import { t } from './localeText';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppAuthOutcome, authenticateWithFeedback } from './applock';
@@ -229,7 +230,7 @@ export class AppLockGate {
     this.autoPromptTimer = setTimeout((): void => {
       this.autoPromptTimer = -1;
       if (!this.canAutoPrompt()) return;
-      this.requestUnlock(UNLOCK_REASON).catch((): void => {});
+      this.requestUnlock(t(UNLOCK_REASON)).catch((): void => {});
     }, 200);
   }
 
@@ -382,8 +383,8 @@ export class AppLockGate {
     try {
       this.apply(eventAuthStart());
       const generation: number = this.state.generation;
-      const token: number = this.beginSystemFlow(AUTH_SYSTEM_FLOW_REASON);
-      let outcome: AppAuthOutcome = { ok: false, feedback: '无法打开系统验证，请重试' };
+      const token: number = this.beginSystemFlow(t(AUTH_SYSTEM_FLOW_REASON));
+      let outcome: AppAuthOutcome = { ok: false, feedback: t('无法打开系统验证，请重试') };
       try {
         outcome = await authenticateWithFeedback(reason);
       } catch (err) {

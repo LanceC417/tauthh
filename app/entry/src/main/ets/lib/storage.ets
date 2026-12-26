@@ -17,6 +17,7 @@
  * 是新值，临时副本由 loadAllAccounts 之前的 recoverUpdateTx 补回/清理。
  * 临时 alias 对用户完全不可见（loadAllAccounts / countAccounts 过滤）。
  */
+import { t } from './localeText';
 import { asset } from '@kit.AssetStoreKit';
 import { AppLockGate } from './appLockGate';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -55,7 +56,7 @@ const accountQueue: AccountOperationQueue = new AccountOperationQueue();
 // 用户发起的写入若排队期间锁屏，必须重新操作，不能在新的解锁会话执行旧动作。
 function requireWriteGeneration(generation: number): void {
   if (generation < 0 || AppLockGate.get().unlockedGeneration() !== generation) {
-    throw new Error('应用已锁定，请重新操作');
+    throw new Error(t('应用已锁定，请重新操作'));
   }
 }
 
@@ -374,7 +375,7 @@ export async function updateAccount(record: AccountRecord): Promise<void> {
       old = await queryStoredAccount(record.id);
     }
     if (old === null) {
-      throw new Error('账号不存在，请重新打开');
+      throw new Error(t('账号不存在，请重新打开'));
     }
     const updated: StoredAccount = {
       record: record,

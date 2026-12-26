@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 // 备份文件读写：系统接口可能只写/读一部分，必须写满、读满，否则报错，不能把残缺备份当成功。
 // 运行：node --test tools/fileBytes.test.mjs
 import assert from 'node:assert/strict';
@@ -44,7 +45,7 @@ function harness({ chunk = Infinity, stall = false, before = [], sizeLie = 0 } =
       return bytes.length;
     }
   };
-  const api = new Function('fs', code + ';return { writeAllBytes, readAllBytes };')(fs);
+  const api = new Function('t', 'fs', code + ';return { writeAllBytes, readAllBytes };')(t, fs);
   return { api, disk, state };
 }
 const data = Uint8Array.from({ length: 100 }, (_, i) => i);

@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 // Real Import.ets coordinator and Ente packet parser, with synthetic cryptographic callback.
 // Upstream ciphertext authenticity / native memory limits are verified separately.
 import { readFileSync } from 'node:fs';
@@ -21,7 +22,7 @@ const program = stripTypeScriptTypes('class Coordinator {\n' + methods.join('\n'
 function context({ available = true, crypto } = {}) {
   let prompts = 0;
   let reads = 0;
-  const deps = { ...totp, isEnteDecryptSupported: () => available,
+  const deps = { t, ...totp, isEnteDecryptSupported: () => available,
     createDeviceEnteCrypto: () => ({ open: crypto || (async (password) => (
       new TextDecoder().decode(password) === 'synthetic-passphrase' ? plaintext.slice() : null
     )) }),

@@ -7,6 +7,7 @@
 // 4. 删除账号（二次确认）。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { copySensitiveText } from '../lib/secureClipboard';
@@ -53,11 +54,11 @@ function loadIconChoices(): IconChoice[] {
     const option: BrandOption = options[i];
     const choice: IconChoice = {
       key: option.key,
-      name: option.name,
+      name: t(option.name),
       icon: option.icon,
       color: option.color,
       tint: option.tint,
-      search: (option.key + ' ' + option.name + ' ' + option.tokens.join(' ')).toLowerCase()
+      search: (option.key + ' ' + option.name + ' ' + t(option.name) + ' ' + option.tokens.join(' ')).toLowerCase()
     };
     choices.push(choice);
   }
@@ -174,15 +175,15 @@ struct IconPickerDialog {
 
   build() {
     Column({ space: 12 }) {
-      Text('选择图标')
+      Text(t('选择图标'))
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
-      Text('手动选择后会固定显示，修改站点名称也不会改变。')
+      Text(t('手动选择后会固定显示，修改站点名称也不会改变。'))
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
         .textAlign(TextAlign.Center)
-      TextInput({ placeholder: '搜索品牌，如 X、Forgejo', text: this.query })
+      TextInput({ placeholder: t('搜索品牌，如 X、Forgejo'), text: this.query })
         .height(40)
         .fontSize(14)
         .backgroundColor($r('app.color.modal_glass_tint'))
@@ -200,16 +201,16 @@ struct IconPickerDialog {
           diameter: 30,
           glyph: 18
         })
-        Text('自动识别（按站点名称匹配）')
+        Text(t('自动识别（按站点名称匹配）'))
           .fontSize(14)
           .fontColor($r('app.color.text_primary'))
           .layoutWeight(1)
         if (this.draftKey.length === 0) {
-          Text('已选')
+          Text(t('已选'))
             .fontSize(12)
             .fontColor($r('app.color.accent'))
         } else if (this.selectedKey.length === 0) {
-          Text('当前')
+          Text(t('当前'))
             .fontSize(12)
             .fontColor($r('app.color.text_tertiary'))
         }
@@ -278,7 +279,7 @@ struct IconPickerDialog {
       .height(360)
       .scrollBar(BarState.Off)
       Row() {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('取消'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.text_primary'))
@@ -292,7 +293,7 @@ struct IconPickerDialog {
           .color($r('app.color.text_tertiary'))
           .opacity(0.35)
           .hitTestBehavior(HitTestMode.None)
-        Button('确定', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('确定'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.accent'))
@@ -437,7 +438,7 @@ struct EditAccount {
       this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
       this.destinationPushed = true;
     } catch (err) {
-      this.loadError = '页面初始化失败，请返回重试';
+      this.loadError = t('页面初始化失败，请返回重试');
       this.loaded = true;
     }
   }
@@ -464,7 +465,7 @@ struct EditAccount {
     const storedId: string | undefined = AppStorage.get<string>('tauthh_editing_id');
     this.editingId = storedId !== undefined ? storedId : '';
     if (this.editingId.length === 0) {
-      this.loadError = '未找到要编辑的账号';
+      this.loadError = t('未找到要编辑的账号');
       this.loaded = true;
       return;
     }
@@ -485,13 +486,13 @@ struct EditAccount {
           this.sortOrder = record.sortOrder;
           this.iconKey = record.iconKey;
           this.createdAt = record.createdAt;
-          this.infoText = record.algorithm + ' · ' + record.digits + ' 位 · ' + record.period + ' 秒 · ' + record.type.toUpperCase();
+          this.infoText = record.algorithm + ' · ' + record.digits + t(' 位 · ') + record.period + t(' 秒 · ') + record.type.toUpperCase();
           found = true;
           break;
         }
       }
       if (!found) {
-        this.loadError = '账号不存在或已删除';
+        this.loadError = t('账号不存在或已删除');
       }
     } catch (err) {
       this.loadError = (err as Error).message;
@@ -509,7 +510,7 @@ struct EditAccount {
     const issuer: string = this.issuer.trim();
     const account: string = this.account.trim();
     if (issuer.length === 0 && account.length === 0) {
-      this.errorText = '站点名称和账号不能都为空';
+      this.errorText = t('站点名称和账号不能都为空');
       return;
     }
     this.busy = true;
@@ -520,28 +521,28 @@ struct EditAccount {
       const existing: StoredAccount[] = await loadAllAccounts();
       conflict = findNameConflict(existing, issuer, account, this.editingId);
     } catch (err) {
-      this.errorText = '无法读取现有账号，请重试';
+      this.errorText = t('无法读取现有账号，请重试');
       this.busy = false;
       return;
     }
     this.busy = false;
     // 查重期间上锁：确认框会盖在遮罩上并露出账号名，不弹也不保存。
     if (this.appLockLocked || this.closing || revision !== this.lockRevision) {
-      this.errorText = '应用已锁定，修改尚未保存，请解锁后重试';
+      this.errorText = t('应用已锁定，修改尚未保存，请解锁后重试');
       return;
     }
     if (conflict !== null) {
       showPopupAlert(this.getUIContext(), {
-        title: '存在同名账号',
-        message: '已有同名账号。保存后会出现两个无法区分的同名条目，已有账号不会被覆盖。是否仍然保存？',
+        title: t('存在同名账号'),
+        message: t('已有同名账号。保存后会出现两个无法区分的同名条目，已有账号不会被覆盖。是否仍然保存？'),
         primaryButton: {
-          value: '取消',
+          value: t('取消'),
           action: () => {
             // 默认不保存：保持原账号不变。
           }
         },
         secondaryButton: {
-          value: '仍然保存',
+          value: t('仍然保存'),
           action: () => {
             if (revision === this.lockRevision && !this.appLockLocked) this.persistSave(issuer, account);
           }
@@ -576,10 +577,10 @@ struct EditAccount {
       };
       await updateAccount(record);
       if (this.appLockLocked || this.closing || revision !== this.lockRevision) return;
-      showPopupToast(this.getUIContext(), '已保存');
+      showPopupToast(this.getUIContext(), t('已保存'));
       this.getUIContext().getRouter().back();
     } catch (err) {
-      this.errorText = '保存失败，请重试';
+      this.errorText = t('保存失败，请重试');
     } finally {
       this.busy = false;
     }
@@ -607,9 +608,9 @@ struct EditAccount {
     try {
       const uri: string = this.buildExportUri();
       copySensitiveText(uri);
-      showPopupToast(this.getUIContext(), '已复制 otpauth 链接（含密钥，谨慎分享）');
+      showPopupToast(this.getUIContext(), t('已复制 otpauth 链接（含密钥，谨慎分享）'));
     } catch (err) {
-      showPopupToast(this.getUIContext(), '复制失败');
+      showPopupToast(this.getUIContext(), t('复制失败'));
     }
   }
 
@@ -627,15 +628,15 @@ struct EditAccount {
     }
     const id: string = this.editingId;
     showPopupAlert(this.getUIContext(), {
-      title: '删除账号',
-      message: '确认删除该账号？删除后需重新扫码或从备份恢复。',
+      title: t('删除账号'),
+      message: t('确认删除该账号？删除后需重新扫码或从备份恢复。'),
       primaryButton: {
-        value: '取消',
+        value: t('取消'),
         action: () => {
         }
       },
       secondaryButton: {
-        value: '删除',
+        value: t('删除'),
         fontColor: $r('app.color.danger'),
         action: () => {
           this.remove(id);
@@ -651,10 +652,10 @@ struct EditAccount {
     try {
       await deleteAccount(id);
       if (this.appLockLocked || this.closing || revision !== this.lockRevision) return;
-      showPopupToast(this.getUIContext(), '已删除');
+      showPopupToast(this.getUIContext(), t('已删除'));
       this.getUIContext().getRouter().back();
     } catch (err) {
-      this.errorText = '删除失败，请重试';
+      this.errorText = t('删除失败，请重试');
     } finally {
       this.busy = false;
     }
@@ -667,11 +668,11 @@ struct EditAccount {
     if (this.iconKey.length > 0) {
       const option: BrandOption | null = brandOptionByKey(this.iconKey);
       if (option !== null) {
-        return '已固定：' + option.name;
+        return t('已固定：') + t(option.name);
       }
     }
     const auto: BrandBadge | null = brandBadgeFor(this.issuer, this.account);
-    return auto !== null ? '按站点名称自动识别' : '未匹配到品牌，使用首字母头像';
+    return auto !== null ? t('按站点名称自动识别') : t('未匹配到品牌，使用首字母头像');
   }
 
   // 输入框上方的小标题。
@@ -696,7 +697,7 @@ struct EditAccount {
           Text(this.loadError)
             .fontSize(14)
             .fontColor($r('app.color.danger'))
-          Button('返回')
+          Button(t('返回'))
             .onClick(() => {
               this.getUIContext().getRouter().back();
             })
@@ -710,7 +711,7 @@ struct EditAccount {
           Column({ space: 12 }) {
             Column({ space: 14 }) {
               Column({ space: 6 }) {
-                this.fieldLabel('图标')
+                this.fieldLabel(t('图标'))
                 Row({ space: 12 }) {
                   BrandBadgePreview({
                     issuer: this.issuer,
@@ -723,7 +724,7 @@ struct EditAccount {
                     .fontSize(13)
                     .fontColor($r('app.color.text_secondary'))
                     .layoutWeight(1)
-                  Button('选择图标')
+                  Button(t('选择图标'))
                     .height(34)
                     .fontSize(13)
                     .fontColor($r('app.color.text_primary'))
@@ -738,8 +739,8 @@ struct EditAccount {
               .alignItems(HorizontalAlign.Start)
 
               Column({ space: 6 }) {
-                this.fieldLabel('站点名称')
-                TextInput({ placeholder: '例如 GitHub', text: this.issuer })
+                this.fieldLabel(t('站点名称'))
+                TextInput({ placeholder: t('例如 GitHub'), text: this.issuer })
                   .height(44)
                   .fontSize(14)
                   .backgroundColor($r('app.color.input_bg'))
@@ -754,8 +755,8 @@ struct EditAccount {
               .alignItems(HorizontalAlign.Start)
 
               Column({ space: 6 }) {
-                this.fieldLabel('账号')
-                TextInput({ placeholder: '例如 you@example.com', text: this.account })
+                this.fieldLabel(t('账号'))
+                TextInput({ placeholder: t('例如 you@example.com'), text: this.account })
                   .height(44)
                   .fontSize(14)
                   .backgroundColor($r('app.color.input_bg'))
@@ -782,7 +783,7 @@ struct EditAccount {
                 .padding({ left: 6 })
             }
 
-            Button(this.busy ? '保存中…' : '保存')
+            Button(this.busy ? t('保存中…') : t('保存'))
               .width('100%')
               .height(52)
               .borderRadius(14)
@@ -798,18 +799,18 @@ struct EditAccount {
             Column({ space: 12 }) {
               Row() {
                 Column({ space: 2 }) {
-                  Text('导出二维码')
+                  Text(t('导出二维码'))
                     .fontSize(15)
                     .fontWeight(FontWeight.Medium)
                     .fontColor($r('app.color.text_primary'))
-                  Text('otpauth 链接，可导入其他验证器')
+                  Text(t('otpauth 链接，可导入其他验证器'))
                     .fontSize(12)
                     .fontColor($r('app.color.text_tertiary'))
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Button(this.showQr ? '收起' : '显示')
+                Button(this.showQr ? t('收起') : t('显示'))
                   .height(34)
                   .fontSize(13)
                   .fontColor($r('app.color.text_primary'))
@@ -824,10 +825,10 @@ struct EditAccount {
                 QRCode(this.exportUri)
                   .width(200)
                   .height(200)
-                Text('二维码包含密钥，显示期间已禁止截屏')
+                Text(t('二维码包含密钥，显示期间已禁止截屏'))
                   .fontSize(12)
                   .fontColor($r('app.color.text_tertiary'))
-                Button('复制 otpauth 链接')
+                Button(t('复制 otpauth 链接'))
                   .width('100%')
                   .height(40)
                   .fontSize(14)
@@ -844,7 +845,7 @@ struct EditAccount {
             .borderRadius(16)
 
             // 删除入口单独放底部，避免误触
-            Text('删除账号')
+            Text(t('删除账号'))
               .fontSize(14)
               .fontColor($r('app.color.danger'))
               .width('100%')
@@ -874,7 +875,7 @@ struct EditAccount {
       NavDestination() {
         this.pageContent()
       }
-      .title('编辑账号', this.titleBarOptions)
+      .title(t('编辑账号'), this.titleBarOptions)
       .hideBackButton(false)
       .onBackPressed(() => {
         this.closePage();

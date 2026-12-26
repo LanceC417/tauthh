@@ -13,6 +13,7 @@
 // - 导入前会用最新的已存账号重新计算去重/冲突状态，重复点击不会重复新增。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { LengthMetrics, TextModifier } from '@kit.ArkUI';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -145,7 +146,7 @@ struct ImportPasswordDialog {
     } catch (err) {
       if (attempt !== this.attempt) return;
       this.input = '';
-      this.error = '无法解密这份备份，请重试';
+      this.error = t('无法解密这份备份，请重试');
     } finally {
       if (attempt === this.attempt) this.submitting = false;
     }
@@ -153,15 +154,15 @@ struct ImportPasswordDialog {
 
   build() {
     Column({ space: 12 }) {
-      Text('输入备份密码')
+      Text(t('输入备份密码'))
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
-      Text('请输入导出备份时设置的密码，不是账号登录密码。密码只在本机解密，不会保存或上传。')
+      Text(t('请输入导出备份时设置的密码，不是账号登录密码。密码只在本机解密，不会保存或上传。'))
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
         .textAlign(TextAlign.Center)
-      TextInput({ placeholder: '备份密码', text: this.input })
+      TextInput({ placeholder: t('备份密码'), text: this.input })
         .type(InputType.Password)
         .enabled(!this.submitting)
         .height(44)
@@ -181,7 +182,7 @@ struct ImportPasswordDialog {
             .width(20)
             .height(20)
             .color($r('app.color.accent'))
-          Text('正在本机解密，可能需要几秒…')
+          Text(t('正在本机解密，可能需要几秒…'))
             .fontSize(13)
             .fontColor($r('app.color.text_secondary'))
         }
@@ -195,7 +196,7 @@ struct ImportPasswordDialog {
           .width('100%')
       }
       Row() {
-        Button('取消', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(t('取消'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.text_primary'))
@@ -209,7 +210,7 @@ struct ImportPasswordDialog {
           .color($r('app.color.text_tertiary'))
           .opacity(0.35)
           .hitTestBehavior(HitTestMode.None)
-        Button(this.submitting ? '正在解密…' : '确定', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(this.submitting ? t('正在解密…') : t('确定'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .layoutWeight(1)
           .constraintSize({ minHeight: 48 })
           .fontColor($r('app.color.accent'))
@@ -358,7 +359,7 @@ struct Import {
       this.refreshGoogleProgress();
     } catch (err) {
       this.panel = 'google';
-      this.errorText = '这个二维码无法解析：' + (err as Error).message;
+      this.errorText = t('这个二维码无法解析：') + (err as Error).message;
     }
   }
 
@@ -459,8 +460,8 @@ struct Import {
     this.importResultText = '';
     this.importFailures = [];
     if (interrupted) {
-      this.errorText = '应用已锁定，未完成的导入已清除，请重新选择来源。';
-    } else if (this.errorText.indexOf('应用已锁定') !== 0) {
+      this.errorText = t('应用已锁定，未完成的导入已清除，请重新选择来源。');
+    } else if (this.errorText.indexOf(t('应用已锁定')) !== 0) {
       this.errorText = '';
     }
     this.panel = 'sources';
@@ -494,7 +495,7 @@ struct Import {
     }
     const trimmed: string = text.trim();
     if (trimmed.length === 0) {
-      this.errorText = '内容为空，请重新选择文件或粘贴文本';
+      this.errorText = t('内容为空，请重新选择文件或粘贴文本');
       return;
     }
     this.busy = true;
@@ -508,7 +509,7 @@ struct Import {
           return;
         }
         if (!isEnteDecryptSupported()) {
-          this.errorText = '当前设备不能离线解密这份 Ente 备份。可在 Ente 本机导出文本（.txt）后再导入。';
+          this.errorText = t('当前设备不能离线解密这份 Ente 备份。可在 Ente 本机导出文本（.txt）后再导入。');
           return;
         }
         this.pendingEncryptedText = trimmed;
@@ -526,8 +527,8 @@ struct Import {
           this.passwordDialog.open();
           return;
         }
-        const result: ImportSourceResult = parseTwoFasPlain(trimmed, '2FAS 备份');
-        await this.applySourceResult(result, this.describeSource('2FAS 备份', name));
+        const result: ImportSourceResult = parseTwoFasPlain(trimmed, t('2FAS 备份'));
+        await this.applySourceResult(result, this.describeSource(t('2FAS 备份'), name));
         return;
       }
       if (format === IMPORT_FILE_AEGIS) {
@@ -540,25 +541,25 @@ struct Import {
           return;
         }
         const result: ImportSourceResult = parseAegisPlainVault(trimmed);
-        await this.applySourceResult(result, this.describeSource('Aegis 备份', name));
+        await this.applySourceResult(result, this.describeSource(t('Aegis 备份'), name));
         return;
       }
       if (format === IMPORT_FILE_BITWARDEN_JSON) {
-        const result: ImportSourceResult = parseBitwardenJson(trimmed, 'Bitwarden 导出');
-        await this.applySourceResult(result, this.describeSource('Bitwarden Authenticator 导出', name));
+        const result: ImportSourceResult = parseBitwardenJson(trimmed, t('Bitwarden 导出'));
+        await this.applySourceResult(result, this.describeSource(t('Bitwarden Authenticator 导出'), name));
         return;
       }
       if (format === IMPORT_FILE_BITWARDEN_CSV) {
-        const result: ImportSourceResult = parseBitwardenCsv(trimmed, 'Bitwarden 导出');
-        await this.applySourceResult(result, this.describeSource('Bitwarden Authenticator 导出', name));
+        const result: ImportSourceResult = parseBitwardenCsv(trimmed, t('Bitwarden 导出'));
+        await this.applySourceResult(result, this.describeSource(t('Bitwarden Authenticator 导出'), name));
         return;
       }
       if (format === IMPORT_FILE_OTPAUTH_TEXT) {
-        const result: ImportSourceResult = parseEntePlaintextExport(trimmed, '文本');
-        await this.applySourceResult(result, this.describeSource('otpauth 文本 / Ente 明文导出', name));
+        const result: ImportSourceResult = parseEntePlaintextExport(trimmed, t('文本'));
+        await this.applySourceResult(result, this.describeSource(t('otpauth 文本 / Ente 明文导出'), name));
         return;
       }
-      this.errorText = '无法识别这个文件。支持 2FAS（.2fas）、Aegis（.json）、Bitwarden（.json / .csv）、Ente 备份（.json / .txt）以及逐行 otpauth 文本。';
+      this.errorText = t('无法识别这个文件。支持 2FAS（.2fas）、Aegis（.json）、Bitwarden（.json / .csv）、Ente 备份（.json / .txt）以及逐行 otpauth 文本。');
     } catch (err) {
       this.errorText = (err as Error).message;
     } finally {
@@ -568,7 +569,7 @@ struct Import {
 
   private describeSource(formatLabel: string, name: string): string {
     if (name.length > 0) {
-      return formatLabel + '（' + name + '）';
+      return formatLabel + t('（') + name + t('）');
     }
     return formatLabel;
   }
@@ -584,7 +585,7 @@ struct Import {
       if (token !== this.sessionToken || this.closing) {
         return false;
       }
-      throw new Error('无法读取现有账号，暂不能检查重复或冲突。请重试，尚未写入任何账号。');
+      throw new Error(t('无法读取现有账号，暂不能检查重复或冲突。请重试，尚未写入任何账号。'));
     }
     if (token !== this.sessionToken || this.closing || this.appLockLocked) {
       return false;
@@ -604,7 +605,7 @@ struct Import {
   // 不写预览、不跳转、不弹提示，也不覆盖用户随后发起的新操作。
   private async submitImportPassword(password: string): Promise<ImportPasswordResult> {
     if (password.length === 0) {
-      const empty: ImportPasswordResult = { message: '请输入备份密码', clearInput: false };
+      const empty: ImportPasswordResult = { message: t('请输入备份密码'), clearInput: false };
       return empty;
     }
     const token: number = this.sessionToken;
@@ -618,18 +619,18 @@ struct Import {
     if (kind === '2fas') {
       if (!isTwoFasDecryptSupported()) {
         const unsupported: ImportPasswordResult = {
-          message: '当前设备暂不支持解密 2FAS 加密备份，请在 2FAS 中关闭备份密码后重新导出。',
+          message: t('当前设备暂不支持解密 2FAS 加密备份，请在 2FAS 中关闭备份密码后重新导出。'),
           clearInput: true
         };
         return unsupported;
       }
       try {
         const result: ImportSourceResult =
-          await decryptTwoFasBackup(encryptedText, password, createDeviceTwoFasCrypto(), '2FAS 加密备份');
+          await decryptTwoFasBackup(encryptedText, password, createDeviceTwoFasCrypto(), t('2FAS 加密备份'));
         if (isStale()) {
           return discarded;
         }
-        const applied: boolean = await this.applySourceResult(result, '2FAS 加密备份');
+        const applied: boolean = await this.applySourceResult(result, t('2FAS 加密备份'));
         if (!applied) {
           return discarded;
         }
@@ -645,7 +646,7 @@ struct Import {
     if (kind === 'aegis') {
       if (!isAegisDecryptSupported()) {
         const unsupported: ImportPasswordResult = {
-          message: '当前设备暂不支持解密 Aegis 加密备份。',
+          message: t('当前设备暂不支持解密 Aegis 加密备份。'),
           clearInput: true
         };
         return unsupported;
@@ -656,7 +657,7 @@ struct Import {
         if (isStale()) {
           return discarded;
         }
-        const applied: boolean = await this.applySourceResult(result, 'Aegis 加密备份');
+        const applied: boolean = await this.applySourceResult(result, t('Aegis 加密备份'));
         if (!applied) {
           return discarded;
         }
@@ -671,7 +672,7 @@ struct Import {
     }
     if (kind === 'ente') {
       if (!isEnteDecryptSupported()) {
-        return { message: '当前设备不能离线解密 Ente 备份，可改用 .txt 导出。', clearInput: true };
+        return { message: t('当前设备不能离线解密 Ente 备份，可改用 .txt 导出。'), clearInput: true };
       }
       try {
         const result: ImportSourceResult =
@@ -679,7 +680,7 @@ struct Import {
         if (isStale()) {
           return discarded;
         }
-        const applied: boolean = await this.applySourceResult(result, 'Ente 加密备份');
+        const applied: boolean = await this.applySourceResult(result, t('Ente 加密备份'));
         if (!applied) {
           return discarded;
         }
@@ -692,7 +693,7 @@ struct Import {
         return { message: (err as Error).message, clearInput: true };
       }
     }
-    return { message: '没有待解密的备份，请重新选择文件', clearInput: true };
+    return { message: t('没有待解密的备份，请重新选择文件'), clearInput: true };
   }
 
   /* #endregion */
@@ -705,7 +706,7 @@ struct Import {
     this.busy = true;
     this.errorText = '';
     const session: number = this.sessionToken;
-    const flowToken: number = this.beginSystemFlow('选择导入文件');
+    const flowToken: number = this.beginSystemFlow(t('选择导入文件'));
     try {
       const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const picked = await pickImportFile(context);
@@ -738,14 +739,14 @@ struct Import {
     this.busy = true;
     this.errorText = '';
     const session: number = this.sessionToken;
-    const flowToken: number = this.beginSystemFlow('扫描迁移二维码');
+    const flowToken: number = this.beginSystemFlow(t('扫描迁移二维码'));
     try {
       if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
         const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
         const atManager = abilityAccessCtrl.createAtManager();
         const permResult = await atManager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA']);
         if (permResult.authResults.length === 0 || permResult.authResults[0] !== 0) {
-          this.errorText = '未授予相机权限，无法扫码';
+          this.errorText = t('未授予相机权限，无法扫码');
           return;
         }
         if (this.closing) {
@@ -760,13 +761,13 @@ struct Import {
         }
         this.acceptGooglePage(scanResult.originalValue);
       } else {
-        this.errorText = '此设备不支持系统扫码';
+        this.errorText = t('此设备不支持系统扫码');
       }
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       if (error.code !== NATIVE_SCAN_CANCELED && !this.closing && session === this.sessionToken) {
         const message: string = (err as Error).message;
-        this.errorText = message.length > 0 && message.indexOf('批次') >= 0 ? message : '扫码失败，请重试';
+        this.errorText = message.length > 0 && message.toLowerCase().indexOf(t('批次').toLowerCase()) >= 0 ? message : t('扫码失败，请重试');
       }
     } finally {
       this.endSystemFlow(flowToken);
@@ -778,7 +779,7 @@ struct Import {
   private acceptGooglePage(value: string): void {
     const uri: string = value.trim();
     if (!uri.startsWith('otpauth-migration://')) {
-      this.errorText = '这不是 Google Authenticator 的迁移二维码，请选择「导出账号」流程里显示的二维码。';
+      this.errorText = t('这不是 Google Authenticator 的迁移二维码，请选择「导出账号」流程里显示的二维码。');
       return;
     }
     const page = makeGoogleMigrationPage(uri);
@@ -798,7 +799,7 @@ struct Import {
     this.googleChoosingPhoto = true;
     this.errorText = '';
     const session: number = this.sessionToken;
-    const flowToken: number = this.beginSystemFlow('从相册识别二维码');
+    const flowToken: number = this.beginSystemFlow(t('从相册识别二维码'));
     try {
       const value: string | null = await pickPhotoQr(true);
       if (value !== null && !this.closing && session === this.sessionToken && this.panel === 'google') {
@@ -824,25 +825,25 @@ struct Import {
       this.googleProgress = '';
       return;
     }
-    let text: string = '已扫描 ' + String(state.rawPageIndexes.length) + ' / ' + String(state.batchSize) + ' 张二维码';
+    let text: string = t('已扫描 ') + String(state.rawPageIndexes.length) + ' / ' + String(state.batchSize) + t(' 张二维码');
     if (state.complete) {
-      text = text + '，这一批已经扫齐';
+      text = text + t('，这一批已经扫齐');
     } else if (state.missingPages.length > 0) {
-      text = text + '，还缺第 ' + this.formatPageNumbers(state.missingPages) + ' 张';
+      text = text + t('，还缺第 ') + this.formatPageNumbers(state.missingPages) + t(' 张');
     } else if (state.baseMode === 'unknown') {
-      text = text + '，请补扫第 1 张或第 ' + String(state.batchSize) + ' 张以确认编号方式';
+      text = text + t('，请补扫第 1 张或第 ') + String(state.batchSize) + t(' 张以确认编号方式');
     } else {
-      text = text + '，请继续扫描剩下的二维码';
+      text = text + t('，请继续扫描剩下的二维码');
     }
     if (state.duplicatePageIndexes.length > 0) {
-      text = text + '（有 ' + String(state.duplicatePageIndexes.length) + ' 张重复页已忽略）';
+      text = text + t('（有 ') + String(state.duplicatePageIndexes.length) + t(' 张重复页已忽略）');
     }
-    text = text + '，共 ' + String(state.accounts.length) + ' 个账号';
+    text = text + t('，共 ') + String(state.accounts.length) + t(' 个账号');
     if (state.duplicateAccounts > 0) {
-      text = text + '（批次内完全重复 ' + String(state.duplicateAccounts) + ' 个已合并）';
+      text = text + t('（批次内完全重复 ') + String(state.duplicateAccounts) + t(' 个已合并）');
     }
     if (state.skippedAccounts.length > 0) {
-      text = text + '，另有 ' + String(state.skippedAccounts.length) + ' 个不支持导入';
+      text = text + t('，另有 ') + String(state.skippedAccounts.length) + t(' 个不支持导入');
     }
     this.googleProgress = text;
   }
@@ -859,14 +860,14 @@ struct Import {
       const display: number = state.baseMode === 'zero' ? raw + 1 : raw;
       parts.push(String(display));
     }
-    return parts.join('、');
+    return parts.join(t('、'));
   }
 
   private async previewGoogleBatch(): Promise<void> {
     if (this.busy || this.closing) return;
     const state: GoogleBatchState | null = this.googleState;
     if (state === null || state.accounts.length === 0) {
-      this.errorText = '还没有扫到任何账号，请先扫描迁移二维码';
+      this.errorText = t('还没有扫到任何账号，请先扫描迁移二维码');
       return;
     }
     this.busy = true;
@@ -875,19 +876,19 @@ struct Import {
       const candidates: ImportCandidate[] = [];
       for (let i = 0; i < state.accounts.length; i++) {
         const candidate: ImportCandidate = {
-          source: 'Google Authenticator 迁移二维码',
+          source: t('Google Authenticator 迁移二维码'),
           parsed: state.accounts[i]
         };
         candidates.push(candidate);
       }
       const result: ImportSourceResult = { candidates: candidates, skipped: state.skippedAccounts };
-      await this.applySourceResult(result, 'Google Authenticator 迁移二维码');
+      await this.applySourceResult(result, t('Google Authenticator 迁移二维码'));
       if (!state.complete) {
-        let note: string = '注意：这一批二维码还没有扫齐';
+        let note: string = t('注意：这一批二维码还没有扫齐');
         if (state.missingPages.length > 0) {
-          note = note + '（缺第 ' + this.formatPageNumbers(state.missingPages) + ' 张）';
+          note = note + t('（缺第 ') + this.formatPageNumbers(state.missingPages) + t(' 张）');
         }
-        this.previewNote = note + '，下面只包含已经扫描到的账号。';
+        this.previewNote = note + t('，下面只包含已经扫描到的账号。');
       }
     } catch (err) {
       this.errorText = (err as Error).message;
@@ -913,7 +914,7 @@ struct Import {
       try {
         existing = await loadAllAccounts();
       } catch (err) {
-        throw new Error('无法读取现有账号，不能检查重复或冲突。请重试，尚未写入任何账号。');
+        throw new Error(t('无法读取现有账号，不能检查重复或冲突。请重试，尚未写入任何账号。'));
       }
       // 读库期间用户取消/锁定/离开：直接放弃，不写任何账号。
       if (token !== this.sessionToken || this.closing || this.appLockLocked) {
@@ -946,38 +947,38 @@ struct Import {
           await addAccount(stored);
           okCount++;
         } catch (err) {
-          failures.push(importedName(item.parsed) + '：' + (err as Error).message);
+          failures.push(importedName(item.parsed) + t('：') + (err as Error).message);
         }
       }
       if (token !== this.sessionToken || this.closing || this.appLockLocked) {
-        this.errorText = '应用已锁定，导入已中断：已写入 ' + String(okCount) + ' 个账号。' +
-          (okCount < fresh.importableCount ? '重新导入同一来源即可补齐，已写入的会自动跳过。' : '');
+        this.errorText = t('应用已锁定，导入已中断：已写入 ') + String(okCount) + t(' 个账号。') +
+          (okCount < fresh.importableCount ? t('重新导入同一来源即可补齐，已写入的会自动跳过。') : '');
         return;
       }
       this.plan = fresh;
       const skippedCount: number = fresh.duplicateCount + fresh.conflictCount;
-      let text: string = okCount > 0 ? ('成功导入 ' + String(okCount) + ' 个账号。') : '没有写入任何账号。';
+      let text: string = okCount > 0 ? (t('成功导入 ') + String(okCount) + t(' 个账号。')) : t('没有写入任何账号。');
       if (skippedCount > 0) {
-        text = text + '跳过 ' + String(skippedCount) + ' 个完全重复或同名冲突的条目。';
+        text = text + t('跳过 ') + String(skippedCount) + t(' 个完全重复或同名冲突的条目。');
       }
       const unimportableCount: number = fresh.unsupportedCount + this.skippedItems.length;
       if (unimportableCount > 0) {
-        text = text + '另有 ' + String(unimportableCount) + ' 条无法导入，详情见下方。';
+        text = text + t('另有 ') + String(unimportableCount) + t(' 条无法导入，详情见下方。');
       }
       if (failures.length > 0) {
-        text = text + '写入失败 ' + String(failures.length) + ' 个。';
+        text = text + t('写入失败 ') + String(failures.length) + t(' 个。');
       }
       this.importResultText = text;
       this.importFailures = failures;
       this.panel = 'result';
       if (okCount > 0) {
-        showPopupToast(this.getUIContext(), '已导入 ' + String(okCount) + ' 个账号');
+        showPopupToast(this.getUIContext(), t('已导入 ') + String(okCount) + t(' 个账号'));
       } else if (failures.length > 0) {
-        showPopupToast(this.getUIContext(), '导入失败，请查看失败原因');
+        showPopupToast(this.getUIContext(), t('导入失败，请查看失败原因'));
       }
     } catch (err) {
       if (token === this.sessionToken) {
-        this.errorText = '导入失败：' + (err as Error).message;
+        this.errorText = t('导入失败：') + (err as Error).message;
       }
     } finally {
       this.busy = false;
@@ -1016,15 +1017,15 @@ struct Import {
 
   private statusLabel(status: string): string {
     if (status === IMPORT_STATUS_IMPORTABLE) {
-      return '可导入';
+      return t('可导入');
     }
     if (status === IMPORT_STATUS_DUPLICATE) {
-      return '完全重复';
+      return t('完全重复');
     }
     if (status === IMPORT_STATUS_CONFLICT) {
-      return '同名冲突';
+      return t('同名冲突');
     }
-    return '不支持';
+    return t('不支持');
   }
 
   private statusColor(status: string): ResourceColor {
@@ -1041,7 +1042,7 @@ struct Import {
   }
 
   private itemDetail(parsed: ParsedOtpAuth): string {
-    return parsed.algorithm + ' · ' + String(parsed.digits) + ' 位 · ' + String(parsed.period) + ' 秒';
+    return parsed.algorithm + ' · ' + String(parsed.digits) + t(' 位 · ') + String(parsed.period) + t(' 秒');
   }
 
   /* #endregion */
@@ -1078,7 +1079,7 @@ struct Import {
         .scrollBar(BarState.Off)
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       }
-      .title('从其他验证器导入', this.titleBarOptions)
+      .title(t('从其他验证器导入'), this.titleBarOptions)
       .hideBackButton(false)
       .onBackPressed(() => {
         this.titleBarBack();
@@ -1152,22 +1153,22 @@ struct Import {
   @Builder
   sourcesPanel() {
     Column({ space: 14 }) {
-      Text('所有导入都在本机离线完成：不上传账号、不读取无关数据。导入前会先显示预览，确认后才写入。')
+      Text(t('所有导入都在本机离线完成：不上传账号、不读取无关数据。导入前会先显示预览，确认后才写入。'))
         .fontSize(13)
         .fontColor($r('app.color.text_secondary'))
         .width('100%')
 
-      this.sectionLabel('选择来源')
+      this.sectionLabel(t('选择来源'))
       Column() {
-        this.sourceRow('选择备份文件', '自动识别 2FAS / Aegis / Bitwarden / Ente 备份', () => {
+        this.sourceRow(t('选择备份文件'), t('自动识别 2FAS / Aegis / Bitwarden / Ente 备份'), () => {
           this.chooseFile();
         })
         Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
-        this.sourceRow('粘贴 otpauth 链接或文本', '逐行 otpauth:// 链接，也支持 Ente 的 .txt 导出内容', () => {
+        this.sourceRow(t('粘贴 otpauth 链接或文本'), t('逐行 otpauth:// 链接，也支持 Ente 的 .txt 导出内容'), () => {
           this.panel = 'text';
         })
         Divider().color($r('app.color.page_bg')).strokeWidth(0.5).margin({ left: 16, right: 16 })
-        this.sourceRow('Google Authenticator 迁移二维码', '需要扫多张；先扫码收集，再预览保存', () => {
+        this.sourceRow(t('Google Authenticator 迁移二维码'), t('需要扫多张；先扫码收集，再预览保存'), () => {
           this.panel = 'google';
           this.errorText = '';
           this.refreshGoogleProgress();
@@ -1180,7 +1181,7 @@ struct Import {
       if (this.busy) {
         Row({ space: 10 }) {
           LoadingProgress().width(22).height(22).color($r('app.color.accent'))
-          Text('正在读取备份…')
+          Text(t('正在读取备份…'))
             .fontSize(13)
             .fontColor($r('app.color.text_secondary'))
         }
@@ -1189,13 +1190,13 @@ struct Import {
 
       this.errorNotice()
 
-      this.sectionLabel('需要重新绑定')
+      this.sectionLabel(t('需要重新绑定'))
       Column({ space: 8 }) {
-        Text('Authy 与 Microsoft Authenticator 没有可用的导出格式，无法一键迁移。请到原服务的安全设置添加或重新绑定验证器。确认新验证码可用前，请保留旧验证器及恢复码。')
+        Text(t('Authy 与 Microsoft Authenticator 没有可用的导出格式，无法一键迁移。请到原服务的安全设置添加或重新绑定验证器。确认新验证码可用前，请保留旧验证器及恢复码。'))
           .fontSize(12)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
-        Text('打开迁移指引')
+        Text(t('打开迁移指引'))
           .fontSize(14)
           .fontColor($r('app.color.accent'))
           .width('100%')
@@ -1216,11 +1217,11 @@ struct Import {
   @Builder
   textPanel() {
     Column({ space: 14 }) {
-      Text('把每个账号一行 otpauth:// 链接粘贴到下面。Ente 的未加密 .txt 导出可以直接整段粘贴。')
+      Text(t('把每个账号一行 otpauth:// 链接粘贴到下面。Ente 的未加密 .txt 导出可以直接整段粘贴。'))
         .fontSize(13)
         .fontColor($r('app.color.text_secondary'))
         .width('100%')
-      TextArea({ placeholder: 'otpauth://totp/站点:账号?secret=...&issuer=...', text: this.sourceText })
+      TextArea({ placeholder: t('otpauth://totp/站点:账号?secret=...&issuer=...'), text: this.sourceText })
         .height(220)
         .fontSize(13)
         .backgroundColor($r('app.color.input_bg'))
@@ -1231,11 +1232,11 @@ struct Import {
           this.sourceText = value;
           this.errorText = '';
         })
-      this.actionButton(this.busy ? '正在解析…' : '解析并预览', true, !this.busy, () => {
+      this.actionButton(this.busy ? t('正在解析…') : t('解析并预览'), true, !this.busy, () => {
         this.parsePastedText();
       })
       this.errorNotice()
-      Text('返回选择来源')
+      Text(t('返回选择来源'))
         .fontSize(14)
         .fontColor($r('app.color.accent'))
         .width('100%')
@@ -1252,27 +1253,27 @@ struct Import {
   @Builder
   googlePanel() {
     Column({ space: 14 }) {
-      Text('在旧手机的 Google Authenticator 打开「转移账号 → 导出账号」，然后扫描二维码。已有图片也可从相册逐张识别。')
+      Text(t('在旧手机的 Google Authenticator 打开「转移账号 → 导出账号」，然后扫描二维码。已有图片也可从相册逐张识别。'))
         .fontSize(13)
         .fontColor($r('app.color.text_secondary'))
         .width('100%')
       Column({ space: 8 }) {
-        Text('扫描进度')
+        Text(t('扫描进度'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .width('100%')
-        Text(this.googlePageCount === 0 ? '还没有扫描任何二维码' : this.googleProgress)
+        Text(this.googlePageCount === 0 ? t('还没有扫描任何二维码') : this.googleProgress)
           .fontSize(14)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
         if (this.googleBatchComplete && this.googleCollectedCount > 0) {
-          Text('已扫齐。预览时会检查已导入的账号。')
+          Text(t('已扫齐。预览时会检查已导入的账号。'))
             .fontSize(12)
             .fontColor($r('app.color.success'))
             .width('100%')
         } else if (this.googleBatchComplete) {
-          Text('这批二维码不包含可预览的账号。')
+          Text(t('这批二维码不包含可预览的账号。'))
             .fontSize(12)
             .fontColor($r('app.color.text_secondary'))
             .width('100%')
@@ -1288,8 +1289,8 @@ struct Import {
 
       // 直接读取响应式状态，不通过值传递的 Builder 参数冻结相机返回前的 enabled。
       if (!this.googleBatchComplete) {
-        Button(this.busy && !this.googleChoosingPhoto ? '正在处理…' :
-          (this.googlePageCount === 0 ? '扫描二维码' : '扫描下一张二维码'))
+        Button(this.busy && !this.googleChoosingPhoto ? t('正在处理…') :
+          (this.googlePageCount === 0 ? t('扫描二维码') : t('扫描下一张二维码')))
           .width('100%')
           .constraintSize({ minHeight: 48 })
           .borderRadius(14)
@@ -1301,7 +1302,7 @@ struct Import {
           .onClick(() => {
             this.scanGooglePage();
           })
-        Button(this.googleChoosingPhoto ? '正在识别…' : '从相册识别二维码', { buttonStyle: ButtonStyleMode.TEXTUAL })
+        Button(this.googleChoosingPhoto ? t('正在识别…') : t('从相册识别二维码'), { buttonStyle: ButtonStyleMode.TEXTUAL })
           .width('100%')
           .constraintSize({ minHeight: 48 })
           .fontSize(16)
@@ -1312,7 +1313,7 @@ struct Import {
           })
       }
       if (this.googleCollectedCount > 0) {
-        Button((this.googleBatchComplete ? '预览 ' : '预览已扫描的 ') + String(this.googleCollectedCount) + ' 个账号')
+        Button((this.googleBatchComplete ? t('预览 ') : t('预览已扫描的 ')) + String(this.googleCollectedCount) + t(' 个账号'))
           .width('100%')
           .constraintSize({ minHeight: 48 })
           .borderRadius(14)
@@ -1326,7 +1327,7 @@ struct Import {
           })
       }
       this.errorNotice()
-      Text('返回选择来源')
+      Text(t('返回选择来源'))
         .fontSize(14)
         .fontColor($r('app.color.accent'))
         .width('100%')
@@ -1364,7 +1365,7 @@ struct Import {
           .fontSize(13)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
-        Text('共 ' + String(this.planTotal()) + ' 条，确认后才会写入本机')
+        Text(t('共 ') + String(this.planTotal()) + t(' 条，确认后才会写入本机'))
           .fontSize(17)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
@@ -1374,10 +1375,10 @@ struct Import {
       .alignItems(HorizontalAlign.Start)
 
       Row() {
-        this.countCell('可导入', this.planCount(IMPORT_STATUS_IMPORTABLE), $r('app.color.accent'))
-        this.countCell('完全重复', this.planCount(IMPORT_STATUS_DUPLICATE), $r('app.color.text_tertiary'))
-        this.countCell('同名冲突', this.planCount(IMPORT_STATUS_CONFLICT), $r('app.color.warning_text'))
-        this.countCell('不支持', this.planCount(IMPORT_STATUS_UNSUPPORTED), $r('app.color.danger'))
+        this.countCell(t('可导入'), this.planCount(IMPORT_STATUS_IMPORTABLE), $r('app.color.accent'))
+        this.countCell(t('完全重复'), this.planCount(IMPORT_STATUS_DUPLICATE), $r('app.color.text_tertiary'))
+        this.countCell(t('同名冲突'), this.planCount(IMPORT_STATUS_CONFLICT), $r('app.color.warning_text'))
+        this.countCell(t('不支持'), this.planCount(IMPORT_STATUS_UNSUPPORTED), $r('app.color.danger'))
       }
       .width('100%')
       .padding({ top: 14, bottom: 14 })
@@ -1440,7 +1441,7 @@ struct Import {
       .borderRadius(16)
 
       if (this.skippedItems.length > 0) {
-        this.sectionLabel('无法导入的条目')
+        this.sectionLabel(t('无法导入的条目'))
         Column() {
           ForEach(this.skippedItems, (item: ImportSkip, index: number) => {
             Column({ space: 2 }) {
@@ -1467,12 +1468,12 @@ struct Import {
       }
 
       if (this.planCount(IMPORT_STATUS_IMPORTABLE) === 0) {
-        Text('没有可新增的账号，未写入任何数据。')
+        Text(t('没有可新增的账号，未写入任何数据。'))
           .fontSize(13)
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
       } else {
-        Button(this.busy ? '正在导入…' : ('导入 ' + String(this.planCount(IMPORT_STATUS_IMPORTABLE)) + ' 个账号'))
+        Button(this.busy ? t('正在导入…') : (t('导入 ') + String(this.planCount(IMPORT_STATUS_IMPORTABLE)) + t(' 个账号')))
           .width('100%')
           .constraintSize({ minHeight: 48 })
           .borderRadius(14)
@@ -1486,7 +1487,7 @@ struct Import {
           })
       }
       this.errorNotice()
-      Text(this.planCount(IMPORT_STATUS_IMPORTABLE) === 0 ? '返回选择来源' : '取消导入')
+      Text(this.planCount(IMPORT_STATUS_IMPORTABLE) === 0 ? t('返回选择来源') : t('取消导入'))
         .fontSize(14)
         .fontColor($r('app.color.accent'))
         .width('100%')
@@ -1503,7 +1504,7 @@ struct Import {
   @Builder
   resultPanel() {
     Column({ space: 14 }) {
-      Text('导入结果')
+      Text(t('导入结果'))
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
@@ -1517,7 +1518,7 @@ struct Import {
         .borderRadius(16)
 
       if (this.importFailures.length > 0) {
-        this.sectionLabel('写入失败的账号')
+        this.sectionLabel(t('写入失败的账号'))
         Column() {
           ForEach(this.importFailures, (failure: string, index: number) => {
             Text(failure)
@@ -1532,10 +1533,10 @@ struct Import {
         .borderRadius(16)
       }
 
-      this.actionButton('完成', true, !this.busy, () => {
+      this.actionButton(t('完成'), true, !this.busy, () => {
         this.closePage();
       })
-      this.actionButton('再导入一个来源', false, !this.busy, () => {
+      this.actionButton(t('再导入一个来源'), false, !this.busy, () => {
         this.resetToSources();
       })
     }

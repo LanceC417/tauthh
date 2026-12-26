@@ -14,6 +14,7 @@
  * - 短提示和菜单保留原生材质；模态保留原生超薄边沿并叠轻微主题染色；实色仅作兼容回退。
  * - ArkUI 的算力材质档位由设备和系统设定；ImmersiveStyle 表示样式，不是可设置的档位。
  */
+import { t } from './localeText';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, PromptAction, UIContext, promptAction, uiMaterial } from '@kit.ArkUI';
@@ -213,7 +214,7 @@ export function showPopupAlert(context: UIContext, options: AlertDialogParamWith
   options.secondaryButton.action = (): void => {
     if (unlockedGeneration() !== generation) {
       cancel();
-      showPopupToast(context, '应用已锁定或会话已变更，请重新操作');
+      showPopupToast(context, t('应用已锁定或会话已变更，请重新操作'));
       return;
     }
     confirm();

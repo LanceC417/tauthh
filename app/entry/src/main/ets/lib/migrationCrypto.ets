@@ -7,6 +7,7 @@
  * 纯 TS 解析层（lib/totp.ts 的 decryptAegisVault / decryptTwoFasBackup）只依赖注入的接口，
  * 在设备上由本文件注入 cryptoFramework 的原语，在 Node 测试里注入等价实现。
  */
+import { t } from './localeText';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { AegisCrypto, EnteCrypto, TwoFasCrypto, aegisScryptMaxMemory } from './totp';
 
@@ -21,7 +22,7 @@ async function deviceScrypt(password: string, salt: Uint8Array, n: number, r: nu
   keySize: number): Promise<Uint8Array> {
   const maxMemory: number = aegisScryptMaxMemory(n, r, p);
   if (!isAegisDecryptSupported()) {
-    throw new Error('当前设备暂不支持解密 Aegis 加密备份');
+    throw new Error(t('当前设备暂不支持解密 Aegis 加密备份'));
   }
   try {
     // @SuppressWarnings syscap
@@ -47,7 +48,7 @@ async function deviceScrypt(password: string, salt: Uint8Array, n: number, r: nu
 async function deviceAesGcmDecrypt(key: Uint8Array, nonce: Uint8Array, ciphertext: Uint8Array,
   tag: Uint8Array): Promise<Uint8Array> {
   if (!isAegisDecryptSupported()) {
-    throw new Error('当前设备暂不支持解密 Aegis 加密备份');
+    throw new Error(t('当前设备暂不支持解密 Aegis 加密备份'));
   }
   try {
     // @SuppressWarnings syscap
@@ -105,7 +106,7 @@ const TWO_FAS_GCM_TAG_BYTES: number = 16;
 
 function normalizeTwoFasIterations(iterations: number): void {
   if (!Number.isInteger(iterations) || iterations < 1 || iterations > TWO_FAS_EXPECTED_ITERATIONS) {
-    throw new Error('2FAS 备份的 PBKDF2 参数不受支持');
+    throw new Error(t('2FAS 备份的 PBKDF2 参数不受支持'));
   }
 }
 
@@ -113,10 +114,10 @@ async function devicePbkdf2Sha256(password: Uint8Array, salt: Uint8Array, iterat
   keySize: number): Promise<Uint8Array> {
   normalizeTwoFasIterations(iterations);
   if (!isTwoFasDecryptSupported()) {
-    throw new Error('当前设备暂不支持解密 2FAS 加密备份');
+    throw new Error(t('当前设备暂不支持解密 2FAS 加密备份'));
   }
   if (keySize !== TWO_FAS_KEY_BYTES) {
-    throw new Error('2FAS 备份的密钥长度不受支持');
+    throw new Error(t('2FAS 备份的密钥长度不受支持'));
   }
   try {
     // @SuppressWarnings syscap
@@ -140,7 +141,7 @@ async function devicePbkdf2Sha256(password: Uint8Array, salt: Uint8Array, iterat
 async function deviceTwoFasAesGcmDecrypt(key: Uint8Array, nonce: Uint8Array,
   ciphertextAndTag: Uint8Array): Promise<Uint8Array> {
   if (ciphertextAndTag.length < TWO_FAS_GCM_TAG_BYTES) {
-    throw new Error('2FAS 加密备份密文过短');
+    throw new Error(t('2FAS 加密备份密文过短'));
   }
   const ciphertext: Uint8Array = ciphertextAndTag.subarray(0, ciphertextAndTag.length - TWO_FAS_GCM_TAG_BYTES);
   const tag: Uint8Array = ciphertextAndTag.subarray(ciphertextAndTag.length - TWO_FAS_GCM_TAG_BYTES);
@@ -182,7 +183,7 @@ async function loadNativeEnte(): Promise<NativeEnteCrypto> {
       return module;
     }).catch((_err: Error) => {
       nativeEntePromise = undefined;
-      throw new Error('此设备无法加载 Ente 解密组件，请改用 Ente 的文本 (.txt) 导出');
+      throw new Error(t('此设备无法加载 Ente 解密组件，请改用 Ente 的文本 (.txt) 导出'));
     });
   }
   return nativeEntePromise;
@@ -193,7 +194,7 @@ export function createDeviceEnteCrypto(): EnteCrypto {
     open: async (password: Uint8Array, salt: Uint8Array, header: Uint8Array, ciphertext: Uint8Array,
       memLimitBytes: number, opsLimit: number): Promise<Uint8Array | null> => {
       if (!isEnteDecryptSupported()) {
-        throw new Error('此设备暂不支持检查 Ente 解密内存，请改用 Ente 的文本 (.txt) 导出');
+        throw new Error(t('此设备暂不支持检查 Ente 解密内存，请改用 Ente 的文本 (.txt) 导出'));
       }
       const native: NativeEnteCrypto = await loadNativeEnte();
       return await native.open(password, salt, header, ciphertext, memLimitBytes, opsLimit);

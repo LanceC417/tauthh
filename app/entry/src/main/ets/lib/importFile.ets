@@ -5,6 +5,7 @@
  * 1. 让用户选一个文件（2FAS / Aegis / Bitwarden / Ente 明文导出都用这一个入口，由解析层自动识别格式）；
  * 2. 读成 UTF-8 文本，并在这里先卡一次文件大小，避免误选大文件把主线程撑爆。
  */
+import { t } from './localeText';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -57,20 +58,20 @@ export async function pickImportFile(context: common.UIAbilityContext): Promise<
       try {
         const stat: fs.Stat = fs.statSync(file.fd);
         if (stat.size > MAX_IMPORT_FILE_BYTES) {
-          throw new Error('文件过大（超过 16MB），可能不是验证器导出文件');
+          throw new Error(t('文件过大（超过 16MB），可能不是验证器导出文件'));
         }
         if (stat.size < 8) {
-          throw new Error('文件内容为空或已损坏');
+          throw new Error(t('文件内容为空或已损坏'));
         }
         const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
         const readLength: number = fs.readSync(file.fd, buffer);
         if (readLength !== stat.size) {
-          throw new Error('文件读取不完整，请重试');
+          throw new Error(t('文件读取不完整，请重试'));
         }
         const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
         const text: string = decoder.decodeToString(new Uint8Array(buffer));
         if (text.length > IMPORT_MAX_FILE_CHARS) {
-          throw new Error('文件过大（超过 ' + String(IMPORT_MAX_FILE_CHARS) + ' 字符）');
+          throw new Error(t('文件过大（超过 ') + String(IMPORT_MAX_FILE_CHARS) + t(' 字符）'));
         }
         const picked: PickedImportFile = {
           name: fileNameFromUri(uri),
@@ -85,5 +86,5 @@ export async function pickImportFile(context: common.UIAbilityContext): Promise<
       throw err as Error;
     }
   }
-  throw new Error('设备不支持选择文件');
+  throw new Error(t('设备不支持选择文件'));
 }

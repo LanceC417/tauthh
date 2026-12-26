@@ -54,7 +54,7 @@ test('Index 异步加载/刷新：读取返回后若已锁定或不可见，不�
 
 test('Index 快捷扫码：先 requestUnlock，成功后才消费请求并拉起扫码', () => {
   const source = readPage('Index');
-  const unlockAt = source.indexOf("AppLockGate.get().requestUnlock('打开扫一扫')");
+  const unlockAt = source.indexOf("AppLockGate.get().requestUnlock(t('打开扫一扫'))");
   const takeAt = source.indexOf('takeLauncherScanRequest()');
   const scanAt = source.indexOf('launchNativeScanPage(');
   assert.notEqual(unlockAt, -1);

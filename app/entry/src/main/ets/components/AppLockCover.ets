@@ -10,6 +10,7 @@
  *
  * 行为：AppStorage 'appLockLocked' 为 true 时全屏不透明遮蔽并阻断命中；解锁后自身不占位、不拦截触摸。
  */
+import { t } from '../lib/localeText';
 import { AppLockGate } from '../lib/appLockGate';
 
 const UNLOCK_REASON: string = '解锁 TauthH';
@@ -30,7 +31,7 @@ export struct AppLockCover {
       return;
     }
     try {
-      AppLockGate.get().requestUnlock(UNLOCK_REASON).catch((err: Error): void => {
+      AppLockGate.get().requestUnlock(t(UNLOCK_REASON)).catch((err: Error): void => {
         // 认证失败 / 取消 / 认证不可用：保持遮蔽，用户可以再次点击解锁。
       });
     } catch (err) {
@@ -46,7 +47,7 @@ export struct AppLockCover {
             .fontSize(30)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.text_primary'))
-          Text(this.verifying() ? '正在验证…' : '已锁定')
+          Text(this.verifying() ? t('正在验证…') : t('已锁定'))
             .fontSize(15)
             .fontColor($r('app.color.text_secondary'))
           if (this.appLockFeedback.length > 0) {
@@ -55,7 +56,7 @@ export struct AppLockCover {
               .fontColor($r('app.color.text_secondary'))
               .textAlign(TextAlign.Center)
           }
-          Button(this.verifying() ? '验证中…' : '解锁')
+          Button(this.verifying() ? t('验证中…') : t('解锁'))
             .width(160)
             .height(42)
             .margin({ top: 10 })

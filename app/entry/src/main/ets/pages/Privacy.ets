@@ -5,6 +5,7 @@
 // 不编造开发者主体名称、邮箱或网址（上架前由应用市场页面承载真实联系信息）。
 
 /* #region 导入 */
+import { t } from '../lib/localeText';
 import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { setWindowPrivacy } from '../lib/privacy';
@@ -92,7 +93,7 @@ struct Privacy {
       NavDestination() {
         this.pageContent()
       }
-      .title('隐私政策', this.titleBarOptions)
+      .title(t('隐私政策'), this.titleBarOptions)
       .hideBackButton(false)
       .onBackPressed(() => {
         this.closePage();

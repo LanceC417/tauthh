@@ -16,7 +16,7 @@ test('policy consent persists before home route; refusal cannot route or alter a
   const route = a.indexOf("await router.replaceUrl({ url: 'pages/Index' })");
   const notify = a.indexOf('context.eventHub.emit(PRIVACY_ACCEPTED_EVENT)');
   assert.ok(persist >= 0 && persist < route && route < notify);
-  assert.match(a, /Button\('不同意'\)/);
+  assert.match(a, /Button\(t\('不同意'\)\)/);
   assert.equal((a.match(/router\.replaceUrl\(/g) || []).length, 1);
   assert.doesNotMatch(a, /deleteAccount|clearAccounts|requestPermissionsFromUser/);
   const storage = read('lib/firstLaunchPrivacy.ets');

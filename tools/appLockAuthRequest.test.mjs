@@ -1,3 +1,4 @@
+import { t as translate } from '../app/entry/src/main/ets/lib/localeText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -6,7 +7,7 @@ import { createPage } from './pageCoordinator.mjs';
 
 const path = '../app/entry/src/main/ets/lib/applock.ets';
 const source = readFileSync(new URL(path, import.meta.url), 'utf8').replace(/^import .+;\r?$/gm, '');
-const load = new Function('userAuth', 'cryptoFramework', 'hilog', 'canIUse',
+const load = new Function('t', 'userAuth', 'cryptoFramework', 'hilog', 'canIUse',
   stripTypeScriptTypes(source.replace(/^export /gm, '')) + '\nreturn { authenticateWithFeedback };');
 
 function mock(available, result = 12500000, startError) {
@@ -32,7 +33,7 @@ function mock(available, result = 12500000, startError) {
     },
   };
   const crypto = { createRandom: () => ({ generateRandomSync: (len) => ({ data: new Uint8Array(len) }) }) };
-  return { ...load(api, crypto, { warn() {} }, () => true), calls };
+  return { ...load(translate, api, crypto, { warn() {} }, () => true), calls };
 }
 
 test('仅使用已录入且受支持的认证方式，保留系统口令，不设置自定义导航键或复用结果', async () => {
@@ -79,7 +80,7 @@ test('系统控件一直没有结果时，超时会取消认证并注销回调�
     }),
   };
   const crypto = { createRandom: () => ({ generateRandomSync: (len) => ({ data: new Uint8Array(len) }) }) };
-  const pending = load(api, crypto, { warn() {} }, () => true).authenticateWithFeedback('解锁');
+  const pending = load(translate, api, crypto, { warn() {} }, () => true).authenticateWithFeedback('解锁');
   t.mock.timers.tick(120000);
   callback.onResult({ result: 12500000 });
   const outcome = await pending;

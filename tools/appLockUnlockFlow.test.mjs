@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -7,7 +8,7 @@ import * as policy from '../app/entry/src/main/ets/lib/appLockPolicy.ts';
 
 const read = (name) => readFileSync(new URL('../app/entry/src/main/ets/' + name, import.meta.url), 'utf8');
 const source = read('lib/appLockGate.ets').replace(/^import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];\s*/gm, '').replace(/^export /gm, '');
-const makeGate = new Function(...Object.keys(policy),
+const makeGate = new Function('t', ...Object.keys(policy),
   'AppStorage', 'isAppLockEnabled', 'isAppLockEnabledSync', 'authenticateWithFeedback', 'hilog',
   'setTimeout', 'clearTimeout',
   stripTypeScriptTypes(source) + '\nreturn new AppLockGate();');
@@ -18,7 +19,7 @@ function harness(options = {}) {
   let count = 0;
   let resolveAuth;
   let sequence = 0;
-  const gate = makeGate(...Object.values(policy),
+  const gate = makeGate(t, ...Object.values(policy),
     { setOrCreate: (key, value) => storage.set(key, value) },
     async () => options.enabled !== false,
     () => {

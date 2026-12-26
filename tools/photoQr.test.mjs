@@ -1,3 +1,4 @@
+import { t } from '../app/entry/src/main/ets/lib/localeText.ts';
 // Exercise the actual coordinator with mocked user-selected photos and Scan Kit barcode results.
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -39,7 +40,7 @@ function create({ uris = [photoUri], values = [], invalidPicker = false, invalid
       return values.map((originalValue) => ({ originalValue }));
     }
   };
-  const deps = { photoAccessHelper, detectBarcode, scanCore: { ScanType: { QR_CODE: qrType } },
+  const deps = { t, photoAccessHelper, detectBarcode, scanCore: { ScanType: { QR_CODE: qrType } },
     canIUse: (capability) => { capabilityCalls.push(capability); return supported; } };
   const pick = new Function(...Object.keys(deps), code + ';return pickPhotoQr;')(...Object.values(deps));
   return { pick, reads: () => reads, selections: () => selections, capabilityCalls };
@@ -77,7 +78,7 @@ test('unsupported device, unavailable picker, and malformed images have controll
 
 test('Add Account sends recognized QR to the same handler as camera; cancel and late callback do not act', async () => {
   const match = addPage.match(/^  (private async scanFromAlbum\([\s\S]+?^  \})$/m);
-  const build = new Function('pickPhotoQr', stripTypeScriptTypes('class Coordinator {\n' + match[1] + '\n}') +
+  const build = new Function('t', 'pickPhotoQr', stripTypeScriptTypes('class Coordinator {\n' + match[1] + '\n}') +
     ';return Coordinator;');
   let completion;
   const results = [];
@@ -85,7 +86,7 @@ test('Add Account sends recognized QR to the same handler as camera; cancel and 
     assert.equal(googleOnly, false);
     return new Promise((resolve) => { completion = resolve; });
   };
-  const page = Object.assign(new (build(pick))(), {
+  const page = Object.assign(new (build(t, pick))(), {
     busy: false, closing: false, handleScanValue: async (value) => { results.push(value); },
     // 相册入口现在登记系统流程（避免选择器回调里重复认证），测试用无副作用 stub 替代门控。
     beginSystemFlow: () => 1,
