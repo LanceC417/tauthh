@@ -211,7 +211,11 @@ await test('迁移数据异常应报错', async () => {
   const secret = Array.from(Buffer.from('12345678901234567890', 'utf8'));
   const badParams = [...lenField(1, secret), ...tag(4, 0), 9]; // 非法算法
   const badPayload = Buffer.from(lenField(1, badParams)).toString('base64');
-  assert.throws(() => parseGoogleMigrationPayload(badPayload));
+  // 不支持的算法绝不能悄悄变成默认算法：该账号单独列为跳过，不进入可导入列表。
+  const unsupported = parseGoogleMigrationPayload(badPayload);
+  assert.equal(unsupported.accounts.length, 0);
+  assert.match(unsupported.skipped[0].reason, /不支持的算法: 9/);
+  assert.throws(() => parseGoogleMigrationPayload(Buffer.from([0x0a, 0x20, 0x0a]).toString('base64')), /越界|截断/);
   assert.throws(() => parseGoogleMigrationUri('otpauth://totp/x?secret=JBSWY3DP'));
 });
 

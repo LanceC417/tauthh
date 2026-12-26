@@ -89,8 +89,8 @@ function eventNow(event: AppLockEvent): number {
   return event.now === undefined ? Date.now() : event.now;
 }
 
-/** 系统流程窗口是否仍然有效（未超过上限）。 */
-function inSystemFlowWindow(state: AppLockState, now: number): boolean {
+/** 系统流程窗口是否仍然有效（有未结束的流程，且未超过上限）。 */
+export function isSystemFlowActive(state: AppLockState, now: number): boolean {
   if (state.systemFlowDepth <= 0) {
     return false;
   }
@@ -102,7 +102,7 @@ function reduceForeground(state: AppLockState, enabled: boolean, now: number): A
     return buildState(false, 'unlocked', state.generation, state.phaseBeforeSystemFlow,
       state.systemFlowDepth, state.systemFlowStartedAt, false);
   }
-  if (inSystemFlowWindow(state, now)) {
+  if (isSystemFlowActive(state, now)) {
     // 系统流程窗口内回到前台：恢复进入前的阶段，且不触发认证。
     return buildState(true, state.phaseBeforeSystemFlow, state.generation, state.phaseBeforeSystemFlow,
       state.systemFlowDepth, state.systemFlowStartedAt, false);
@@ -221,7 +221,7 @@ export function shouldAuthenticateOnForeground(state: AppLockState, now: number)
   if (state.phase !== 'locked') {
     return false;
   }
-  if (inSystemFlowWindow(state, now)) {
+  if (isSystemFlowActive(state, now)) {
     return false;
   }
   return true;

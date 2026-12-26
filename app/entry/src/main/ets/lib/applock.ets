@@ -56,6 +56,16 @@ export interface AppAuthOutcome {
   feedback: string;
 }
 
+/** 超时后收起仍挂着的系统验证，避免用户在旧控件里通过了却没有反应、再次验证又被占用。 */
+function abandonAuth(instance: userAuth.UserAuthInstance): void {
+  try {
+    instance.off('result');
+    instance.cancel();
+  } catch (err) {
+    hilog.warn(0, 'TauthHAppLock', 'UserAuth cancel error: %{public}d', (err as BusinessError).code);
+  }
+}
+
 /**
  * 调用系统统一身份认证控件。
  * 用 settled + 超时兜底，保证 Promise 一定会 resolve，不会卡在锁定页。
@@ -68,6 +78,7 @@ export function authenticateWithFeedback(reason: string): Promise<AppAuthOutcome
   return new Promise<AppAuthOutcome>((resolve: (value: AppAuthOutcome) => void) => {
     let settled: boolean = false;
     let timerId: number = -1;
+    let activeInstance: userAuth.UserAuthInstance | null = null;
     const finish = (ok: boolean, feedback: string): void => {
       if (settled) {
         return;
@@ -81,6 +92,9 @@ export function authenticateWithFeedback(reason: string): Promise<AppAuthOutcome
     // 系统认证控件异常时兜底，避免 Promise 永不返回导致一直卡在锁定页
     timerId = setTimeout(() => {
       finish(false, '系统验证超时，请重试');
+      if (activeInstance !== null) {
+        abandonAuth(activeInstance);
+      }
     }, AUTH_TIMEOUT_MS);
     try {
       const types: userAuth.UserAuthType[] = availableAuthTypes();
@@ -109,6 +123,7 @@ export function authenticateWithFeedback(reason: string): Promise<AppAuthOutcome
           }
         }
       };
+      activeInstance = instance;
       instance.on('result', callback);
       instance.start();
     } catch (err) {

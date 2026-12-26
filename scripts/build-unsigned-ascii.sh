@@ -7,8 +7,9 @@
 #   DEVECO_HOME=/Applications/DevEco-Studio.app ./scripts/build-unsigned-ascii.sh
 #
 # 行为：
-#   1. rm -rf 临时构建目录（默认 /tmp/tauthh-ascii-build）并重建；
-#   2. rsync 复制当前仓库，排除 .git、本机 signature/build-profile、构建缓存与签名材料；
+#   1. 删除并重建临时构建目录（默认 /tmp/tauthh-ascii-build）；自定义目录必须是空目录、
+#      不存在的目录，或本脚本以前创建的目录（有标记文件），否则拒绝，避免误删资料；
+#   2. 只复制 app/ 下由 git 管理或未被忽略的源码；.gitignore 里的签名配置、证书与缓存一律不复制；
 #   3. 由 app/build-profile.example.json5 生成临时目录内的 app/build-profile.json5（无任何签名配置）；
 #   4. HVIGOR_USER_HOME 与 npm cache 都放在临时目录内，不写仓库；
 #   5. assembleHap release 构建；任何一步失败非零退出，不伪装成功；
@@ -19,7 +20,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="${TAUTHH_ASCII_BUILD_DIR:-/tmp/tauthh-ascii-build}"
+DEFAULT_WORK="/tmp/tauthh-ascii-build"
+WORK="${TAUTHH_ASCII_BUILD_DIR:-$DEFAULT_WORK}"
+MARKER=".tauthh-ascii-build"
 DEVECO_APP="${DEVECO_HOME:-${DEVECO_APP:-/Applications/DevEco-Studio.app}}"
 HVIGOR="$DEVECO_APP/Contents/tools/hvigor/bin/hvigorw"
 
@@ -31,7 +34,31 @@ fail() {
 
 case "$WORK" in
   *" "*) fail "TAUTHH_ASCII_BUILD_DIR 不能包含空格（hvigor 限制）：$WORK" ;;
+  *..*) fail "TAUTHH_ASCII_BUILD_DIR 不能包含 ..：$WORK" ;;
+  /*) ;;
+  *) fail "TAUTHH_ASCII_BUILD_DIR 必须是绝对路径：$WORK" ;;
 esac
+case "$WORK/" in
+  "$ROOT"/*) fail "TAUTHH_ASCII_BUILD_DIR 不能放在仓库里：$WORK" ;;
+esac
+if [ -L "$WORK" ]; then
+  fail "TAUTHH_ASCII_BUILD_DIR 不允许符号链接：$WORK"
+fi
+if [ -e "$WORK" ] && [ ! -d "$WORK" ]; then
+  fail "TAUTHH_ASCII_BUILD_DIR 不是目录：$WORK"
+fi
+if [ -d "$WORK" ]; then
+  CANONICAL_WORK="$(cd "$WORK" && pwd -P)"
+  CANONICAL_ROOT="$(cd "$ROOT" && pwd -P)"
+  case "$CANONICAL_ROOT/" in "$CANONICAL_WORK/"*) fail "TAUTHH_ASCII_BUILD_DIR 不得是仓库或其父目录" ;; esac
+  case "$CANONICAL_WORK/" in "$CANONICAL_ROOT/"*) fail "TAUTHH_ASCII_BUILD_DIR 不得在仓库内部" ;; esac
+  if [ "$CANONICAL_WORK" = "/" ] || [ "$CANONICAL_WORK" = "$(cd "$HOME" && pwd -P)" ]; then
+    fail "TAUTHH_ASCII_BUILD_DIR 不得是系统根目录或主目录"
+  fi
+fi
+if [ -e "$WORK" ] && [ ! -f "$WORK/$MARKER" ] && [ -n "$(ls -A "$WORK")" ]; then
+  fail "TAUTHH_ASCII_BUILD_DIR 已有其他内容，不会删除，请换一个空目录：$WORK"
+fi
 if [ ! -d "$DEVECO_APP" ]; then
   fail "未找到 DevEco Studio: ${DEVECO_APP}（可用 DEVECO_HOME 或 DEVECO_APP 指定）"
 fi
@@ -42,26 +69,28 @@ fi
 echo "== 1/5 清理并重建 ASCII 构建目录：$WORK =="
 rm -rf "$WORK"
 mkdir -p "$WORK"
+: > "$WORK/$MARKER"
 
-echo "== 2/5 rsync 复制仓库（排除 .git / 本地签名 / 构建缓存） =="
-rsync -a \
-  --exclude '.git' \
-  --exclude 'app/build-profile.json5' \
-  --exclude 'app/.hvigor*' \
-  --exclude 'app/entry/build' \
-  --exclude 'app/entry/.preview' \
-  --exclude 'oh_modules' \
-  --exclude '*.p12' \
-  --exclude '*.cer' \
-  --exclude '*.p7b' \
-  --exclude '*.pem' \
-  --exclude 'signing' \
-  --exclude '.idea' \
-  --exclude 'dist' \
-  --exclude '.memsearch' \
-  "$ROOT/" "$WORK/" || fail "rsync 复制仓库失败"
+echo "== 2/5 复制 app/ 源码（只含 git 管理或未忽略的文件） =="
+cd "$ROOT"
+git ls-files -z --cached --others --exclude-standard -- app > "$WORK/files.list" || fail "读取 git 文件清单失败"
+# 已从工作区删除、尚未提交的文件仍在清单里，跳过即可。
+while IFS= read -r -d '' file; do
+  case "$file" in
+    app/build-profile.json5|*/.sign/*|*/sign-config.json5|*.csr|*.p12|*.p7b|*.cer|*.pem|*.key)
+      fail "源码清单包含签名材料，未复制：$file" ;;
+  esac
+  if [ -L "$file" ]; then
+    fail "源码清单含符号链接，拒绝复制：$file"
+  fi
+  if [ -e "$file" ]; then
+    printf '%s\0' "$file"
+  fi
+done < "$WORK/files.list" | tar --null -T - -cf - | tar -xf - -C "$WORK" || fail "复制源码失败"
 
 [ -e "$WORK/app/build-profile.json5" ] && fail "复制后仍存在 app/build-profile.json5，存在签名泄露风险，已中止"
+LEAKED="$(find "$WORK" \( -name '.sign' -o -name 'sign-config.json5' -o -name '*.csr' -o -name '*.p12' -o -name '*.p7b' -o -name '*.cer' \) -print)"
+[ -z "$LEAKED" ] || fail "复制后出现签名材料，已中止：$LEAKED"
 [ -f "$WORK/app/build-profile.example.json5" ] || fail "缺少 app/build-profile.example.json5，无法生成未签名配置"
 
 echo "== 3/5 生成未签名 app/build-profile.json5 =="

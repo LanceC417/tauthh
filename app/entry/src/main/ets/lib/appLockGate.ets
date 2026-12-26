@@ -22,6 +22,7 @@ import {
   AppLockState,
   INITIAL_APP_LOCK_STATE,
   isLocked,
+  isSystemFlowActive,
   reduceAppLock,
   shouldAuthenticateOnForeground
 } from './appLockPolicy';
@@ -199,7 +200,10 @@ export class AppLockGate {
   }
 
   private applyForeground(): void {
-    this.apply(eventForeground(this.state.enabled, Date.now()));
+    if (this.state.enabled && this.state.systemFlowDepth > 0 && !isSystemFlowActive(this.state, Date.now())) {
+      this.onSecurityBoundary();
+    }
+    this.applyAndCleanIfLocked(eventForeground(this.state.enabled, Date.now()));
     // 仅接受用户点过解锁后、系统认证回调确认的在途结果。
     this.finishPendingAuthFlow();
     this.scheduleAutoPrompt();
@@ -241,9 +245,17 @@ export class AppLockGate {
     this.feedback = '';
   }
 
-  /** 窗口离开可交互状态时先锁；属于应用内认证的系统浮层不打断已遮蔽的认证。 */
+  /**
+   * 窗口离开可交互状态时先锁。两种情况除外：
+   * - 应用内认证的系统浮层，不打断已遮蔽的认证；
+   * - 未超时的系统流程（文件选择器、扫码、相册），窗口必然失焦，此时上锁会丢掉用户选好的结果。
+   * 熄屏、锁屏和窗口销毁不走这里，直接走 onSecurityBoundary()，始终上锁。
+   */
   onWindowUnavailable(): void {
-    if (!this.state.enabled || this.state.phase === 'authenticating') return;
+    if (!this.state.enabled || this.state.phase === 'authenticating' ||
+      isSystemFlowActive(this.state, Date.now())) {
+      return;
+    }
     this.onSecurityBoundary();
   }
 
@@ -262,7 +274,10 @@ export class AppLockGate {
     }
   }
 
-  /** 进入后台：启用应用锁时先同步清理页面再锁定；未启用时保持原页面与数据不变。 */
+  /**
+   * 进入后台：启用应用锁时先同步清理页面再锁定；未启用时保持原页面与数据不变。
+   * 系统流程窗口内不锁定，也就不清理；之后若因超时或流程在后台结束而上锁，由 applyAndCleanIfLocked 补清理。
+   */
   onBackground(): void {
     this.foreground = false;
     this.cancelAutoPrompt();
@@ -271,7 +286,13 @@ export class AppLockGate {
       this.apply(eventBackground());
       return;
     }
-    this.runCleanups();
+    if (this.state.systemFlowDepth > 0 && !isSystemFlowActive(this.state, Date.now())) {
+      this.onSecurityBoundary();
+      return;
+    }
+    if (!isSystemFlowActive(this.state, Date.now())) {
+      this.runCleanups();
+    }
     this.apply(eventBackground());
   }
 
@@ -421,6 +442,11 @@ export class AppLockGate {
     return isLocked(this.state);
   }
 
+  /** 仅代表当前已解锁会话；锁定、重新认证或改变设置后，旧确认框失效。 */
+  unlockedGeneration(): number {
+    return isLocked(this.state) ? -1 : this.state.generation;
+  }
+
   // ---------------------------------------------------------------------------
   // 后台清理回调注册
   // ---------------------------------------------------------------------------
@@ -460,8 +486,12 @@ export class AppLockGate {
     if (index < 0) {
       return;
     }
+    if (this.state.enabled && !isSystemFlowActive(this.state, Date.now())) {
+      this.onSecurityBoundary();
+      return;
+    }
     this.systemFlowTokens.splice(index, 1);
-    this.apply(eventSystemFlowEnd(Date.now()));
+    this.applyAndCleanIfLocked(eventSystemFlowEnd(Date.now()));
   }
 
   // ---------------------------------------------------------------------------
@@ -471,6 +501,15 @@ export class AppLockGate {
   private apply(event: AppLockEvent): void {
     this.state = reduceAppLock(this.state, event);
     this.syncStorage();
+  }
+
+  /** 事件把已解锁会话变为锁定时，同步清理各页面；原本就锁着的不重复清理。 */
+  private applyAndCleanIfLocked(event: AppLockEvent): void {
+    const wasLocked: boolean = isLocked(this.state);
+    this.apply(event);
+    if (!wasLocked && isLocked(this.state)) {
+      this.runCleanups();
+    }
   }
 
   private syncStorage(): void {

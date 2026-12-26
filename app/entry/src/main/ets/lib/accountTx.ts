@@ -18,8 +18,9 @@
  *    ④ 失败：正式数据已就绪，只记录不抛错（下次加载时再清理）。
  * 3. 崩溃恢复（recoverUpdateTx）：对每个临时 alias，
  *    - 正式 alias 已存在 → 只删临时副本；
- *    - 正式 alias 不存在 → 用临时副本写回正式 alias，再删临时副本；
+ *    - 正式 alias 不存在 → 用最新的临时副本写回正式 alias，再删临时副本；
  *    单项失败不中断，计入 failed，下次加载继续尝试。
+ * 4. 删除（deleteAccountTx）：连同该账号的全部临时副本一起删，避免恢复流程让它重新出现。
  */
 
 /** 事务层使用的账号元数据（字段与 totp.ts 的 AccountRecord 一一对应）。 */
@@ -154,12 +155,13 @@ export async function recoverUpdateTx<T extends TxStoredAccount>(store: TxStore<
   if (temps.length === 0) {
     return summary;
   }
+  // 按 alias 倒序：nonce 以 base36 毫秒时间戳开头，同一账号有多个副本时最新的排在前面。
   temps.sort((left: TxTempEntry<T>, right: TxTempEntry<T>): number => {
     if (left.alias < right.alias) {
-      return -1;
+      return 1;
     }
     if (left.alias > right.alias) {
-      return 1;
+      return -1;
     }
     return 0;
   });
@@ -168,9 +170,15 @@ export async function recoverUpdateTx<T extends TxStoredAccount>(store: TxStore<
   for (let i = 0; i < aliases.length; i++) {
     known.push(aliases[i]);
   }
+  // 最新副本没能写回的账号：本轮不能用更旧的副本顶替，否则用户的最后一次修改会被悄悄还原。
+  const unresolved: string[] = [];
   for (let i = 0; i < temps.length; i++) {
     const temp = temps[i];
     const targetId: string = temp.value.record.id;
+    if (unresolved.indexOf(targetId) >= 0) {
+      summary.failed = summary.failed + 1;
+      continue;
+    }
     try {
       if (known.indexOf(targetId) >= 0) {
         // 正式 alias 已存在（事务已走到 ③），临时副本只是残留。
@@ -188,8 +196,44 @@ export async function recoverUpdateTx<T extends TxStoredAccount>(store: TxStore<
         }
       }
     } catch (err) {
+      if (known.indexOf(targetId) < 0) {
+        unresolved.push(targetId);
+      }
       summary.failed = summary.failed + 1;
     }
   }
   return summary;
+}
+
+/** alias 是否为指定账号的临时副本；nonce 不含分隔符，避免误伤 id 前缀相同的其他账号。 */
+function isUpdateAliasOf(alias: string, recordId: string): boolean {
+  const prefix: string = UPDATE_ALIAS_PREFIX + recordId + UPDATE_ALIAS_SEPARATOR;
+  return alias.indexOf(prefix) === 0 && alias.indexOf(UPDATE_ALIAS_SEPARATOR, prefix.length) < 0;
+}
+
+/**
+ * 删除一条账号：先清掉它的全部临时副本，再删正式 alias。
+ * 只删正式 alias 会让 recoverUpdateTx 把残留副本当成中断事务补回，已删除的账号就会重新出现。
+ * 任何一步失败都抛错，且正式 alias 最后才删：失败时账号仍可见，用户能重试。
+ */
+export async function deleteAccountTx<T extends TxStoredAccount>(store: TxStore<T>, recordId: string): Promise<void> {
+  const aliases: string[] = await store.listAliases();
+  for (let i = 0; i < aliases.length; i++) {
+    if (isUpdateAliasOf(aliases[i], recordId)) {
+      await store.remove(aliases[i]);
+    }
+  }
+  await store.remove(recordId);
+}
+
+/** 读写和恢复共享同一个串行队列，避免删除与更新临时副本交错导致已删账号复活。 */
+export class AccountOperationQueue {
+  private tail: Promise<void> = Promise.resolve();
+
+  run<T>(action: () => Promise<T>): Promise<T> {
+    const next: Promise<T> = this.tail.then(action);
+    // 单项失败不能让后续事务卡死。
+    this.tail = next.then((): void => {}, (): void => {});
+    return next;
+  }
 }

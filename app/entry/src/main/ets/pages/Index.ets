@@ -19,7 +19,8 @@
 import { CommonModifier, curves, display, uiMaterial, window } from '@kit.ArkUI';
 import { accessibility } from '@kit.AccessibilityKit';
 import { common } from '@kit.AbilityKit';
-import { deviceInfo, pasteboard, BusinessError } from '@kit.BasicServicesKit';
+import { deviceInfo, BusinessError } from '@kit.BasicServicesKit';
+import { copySensitiveText } from '../lib/secureClipboard';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountRecord,
@@ -718,7 +719,11 @@ struct Index {
 
   // gate.onBackground() 在主线程同步调用：先停表、退出选择态，再清空内存中的账号/验证码视图。
   // AppLockCover 会遮蔽画面，但清空展示数据可以保证后台快照与内存里不残留可识别的验证码。
+  private lockRevision: number = 0;
+  private deleting: boolean = false;
+
   private onAppBackgrounded(): void {
+    this.lockRevision++;
     if (this.timerId >= 0) {
       clearInterval(this.timerId);
       this.timerId = -1;
@@ -1362,16 +1367,11 @@ struct Index {
   /* #region 账号操作 */
   // 复制验证码到系统剪贴板；标记 LOCALDEVICE，避免被跨设备同步。
   private async copyCode(item: AccountItem): Promise<void> {
-    if (this.selectionMode) {
+    if (this.selectionMode || this.appLockLocked) {
       return;
     }
     try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, item.code);
-      const property: pasteboard.PasteDataProperty = data.getProperty();
-      property.shareOption = pasteboard.ShareOption.LOCALDEVICE;
-      data.setProperty(property);
-      const board: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
-      await board.setData(data);
+      copySensitiveText(item.code);
       // 统一文案：不把验证码本身显示在任何提示里。
       this.showToast('已复制验证码');
     } catch (err) {
@@ -1404,12 +1404,13 @@ struct Index {
 
   // 删除前二次确认；单账号与批量删除都走这里。
   private confirmDeleteAccount(item: AccountItem): void {
+    if (this.appLockLocked || this.deleting) return;
     // 先收起滑动项：无论用户确认还是取消，返回时卡片都应恢复完整宽度。
     this.closeSwipeActions();
     const ids: string[] = [item.id];
     const options: AlertDialogParamWithButtons = {
       title: '删除账号',
-      message: '确认删除「' + this.displayName(item) + '」？删除后需重新扫码或手动添加。',
+      message: '确认删除该账号？删除后需重新扫码或手动添加。',
       autoCancel: true,
       primaryButton: {
         value: '取消',
@@ -1429,7 +1430,7 @@ struct Index {
 
   // 选择模式右上角删除：确认后批量删除；0 个选中时不弹窗。
   private confirmDeleteSelected(): void {
-    if (this.selectedIds.length === 0) {
+    if (this.selectedIds.length === 0 || this.appLockLocked || this.deleting) {
       return;
     }
     const ids: string[] = [];
@@ -1458,33 +1459,43 @@ struct Index {
 
   // 删除账号：单条失败不阻塞其它账号；随后清理置顶记录并重新加载。
   private async removeAccounts(ids: string[]): Promise<void> {
-    let removed: number = 0;
-    let failed: number = 0;
-    const removedIds: string[] = [];
-    for (let i = 0; i < ids.length; i++) {
-      try {
-        await deleteAccount(ids[i]);
-        removed = removed + 1;
-        removedIds.push(ids[i]);
-      } catch (err) {
-        failed = failed + 1;
+    if (this.appLockLocked || this.deleting || !this.pageVisible) return;
+    const revision: number = this.lockRevision;
+    this.deleting = true;
+    try {
+      let removed: number = 0;
+      let failed: number = 0;
+      const removedIds: string[] = [];
+      for (let i = 0; i < ids.length; i++) {
+        if (this.appLockLocked || !this.pageVisible || revision !== this.lockRevision) break;
+        try {
+          await deleteAccount(ids[i]);
+          removed = removed + 1;
+          removedIds.push(ids[i]);
+        } catch (err) {
+          failed = failed + 1;
+        }
       }
-    }
-    const nextPins: string[] = removePinnedIds(this.pinnedIds, removedIds);
-    if (nextPins.length !== this.pinnedIds.length) {
-      this.pinnedIds = nextPins;
-      try {
-        await savePinnedIds(this.appContext(), this.pinnedIds);
-      } catch (err) {
-        hilog.warn(0x0000, 'tauthh', 'save pins after delete failed');
+      const nextPins: string[] = removePinnedIds(this.pinnedIds, removedIds);
+      if (nextPins.length !== this.pinnedIds.length) {
+        this.pinnedIds = nextPins;
+        try {
+          await savePinnedIds(this.appContext(), this.pinnedIds);
+        } catch (err) {
+          hilog.warn(0x0000, 'tauthh', 'save pins after delete failed');
+        }
       }
-    }
-    this.exitSelection();
-    await this.reload();
-    if (failed === 0) {
-      this.showToast(removed > 1 ? '已删除 ' + removed + ' 个账号' : '已删除');
-    } else {
-      this.showToast('有 ' + failed + ' 个账号删除失败');
+      if (this.appLockLocked || !this.pageVisible || revision !== this.lockRevision) return;
+      this.exitSelection();
+      await this.reload();
+      if (this.appLockLocked || revision !== this.lockRevision) return;
+      if (failed === 0) {
+        this.showToast(removed > 1 ? '已删除 ' + removed + ' 个账号' : '已删除');
+      } else {
+        this.showToast('有 ' + failed + ' 个账号删除失败');
+      }
+    } finally {
+      this.deleting = false;
     }
   }
 

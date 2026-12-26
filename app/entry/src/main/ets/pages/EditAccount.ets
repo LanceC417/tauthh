@@ -4,13 +4,12 @@
 // 1. 读取账号元数据（种子单独保存在 secret 字段，不参与普通编辑）；
 // 2. 修改站点/账号并写回 Asset Store；
 // 3. 导出 otpauth 链接/二维码（二维码含密钥，显示期间强制防截屏）；
-// 4. 置顶/上移/下移（只改 sortOrder，自定义排序时生效）；
-// 5. 删除账号（二次确认）。
+// 4. 删除账号（二次确认）。
 
 /* #region 导入 */
 import { TextModifier, LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { copySensitiveText } from '../lib/secureClipboard';
 import {
   AccountRecord,
   ParsedOtpAuth,
@@ -20,7 +19,6 @@ import {
   findNameConflict
 } from '../lib/totp';
 import { loadAllAccounts, updateAccount, deleteAccount } from '../lib/storage';
-import { moveAccountToTop, moveAccountUp, moveAccountDown } from '../lib/reorder';
 import { setWindowPrivacy } from '../lib/privacy';
 import { dialogWidth, dialogMaterial, showPopupAlert, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
 import {
@@ -318,7 +316,10 @@ struct EditAccount {
   @State issuer: string = '';
   @State account: string = '';
   @State infoText: string = '';
+  // 表单内的错误（校验/保存/删除失败）：显示在保存按钮上方，保留已输入内容。
   @State errorText: string = '';
+  // 页面加载失败：没有可编辑的账号，整页换成错误提示。
+  @State loadError: string = '';
   @State loaded: boolean = false;
   @State busy: boolean = false;
   @State @Watch('onQrVisibilityChange') showQr: boolean = false;
@@ -397,7 +398,13 @@ struct EditAccount {
 
   // 全局锁生效 / 后台清理：先遮蔽，再收起二维码并清掉导出链接（含密钥的 UI 数据）。
   // 不主动跳转，解锁后用户可继续编辑；种子仍保留在当前页面内存中用于保存。
+  private lockRevision: number = 0;
+
   private handleLockedCleanup(): void {
+    this.lockRevision++;
+    try {
+      this.iconDialog.close();
+    } catch (_) {}
     this.hideQr();
   }
 
@@ -430,7 +437,7 @@ struct EditAccount {
       this.pathStack.pushPath({ name: DESTINATION_NAME }, false);
       this.destinationPushed = true;
     } catch (err) {
-      this.errorText = '页面初始化失败，请返回重试';
+      this.loadError = '页面初始化失败，请返回重试';
       this.loaded = true;
     }
   }
@@ -457,7 +464,7 @@ struct EditAccount {
     const storedId: string | undefined = AppStorage.get<string>('tauthh_editing_id');
     this.editingId = storedId !== undefined ? storedId : '';
     if (this.editingId.length === 0) {
-      this.errorText = '未找到要编辑的账号';
+      this.loadError = '未找到要编辑的账号';
       this.loaded = true;
       return;
     }
@@ -484,10 +491,10 @@ struct EditAccount {
         }
       }
       if (!found) {
-        this.errorText = '账号不存在或已删除';
+        this.loadError = '账号不存在或已删除';
       }
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.loadError = (err as Error).message;
     }
     this.loaded = true;
   }
@@ -496,7 +503,7 @@ struct EditAccount {
   // 保存前按与恢复备份一致的规则检查同名账号（issuer+account，排除自己）：
   // 同名不会覆盖任何账号，但会产生无法区分的两个条目，所以默认不保存，由用户显式选择是否仍然保存。
   private async save(): Promise<void> {
-    if (this.editingId.length === 0 || this.busy) {
+    if (this.editingId.length === 0 || this.busy || this.closing || this.appLockLocked) {
       return;
     }
     const issuer: string = this.issuer.trim();
@@ -507,6 +514,7 @@ struct EditAccount {
     }
     this.busy = true;
     this.errorText = '';
+    const revision: number = this.lockRevision;
     let conflict: StoredAccount | null = null;
     try {
       const existing: StoredAccount[] = await loadAllAccounts();
@@ -517,13 +525,15 @@ struct EditAccount {
       return;
     }
     this.busy = false;
+    // 查重期间上锁：确认框会盖在遮罩上并露出账号名，不弹也不保存。
+    if (this.appLockLocked || this.closing || revision !== this.lockRevision) {
+      this.errorText = '应用已锁定，修改尚未保存，请解锁后重试';
+      return;
+    }
     if (conflict !== null) {
-      const other: AccountRecord = conflict.record;
-      const otherName: string = (other.issuer.length > 0 ? other.issuer : '未命名站点')
-        + (other.account.length > 0 ? ' / ' + other.account : '');
       showPopupAlert(this.getUIContext(), {
         title: '存在同名账号',
-        message: '已有账号「' + otherName + '」。保存后会出现两个无法区分的同名条目，已有账号不会被覆盖。是否仍然保存？',
+        message: '已有同名账号。保存后会出现两个无法区分的同名条目，已有账号不会被覆盖。是否仍然保存？',
         primaryButton: {
           value: '取消',
           action: () => {
@@ -533,7 +543,7 @@ struct EditAccount {
         secondaryButton: {
           value: '仍然保存',
           action: () => {
-            this.persistSave(issuer, account);
+            if (revision === this.lockRevision && !this.appLockLocked) this.persistSave(issuer, account);
           }
         }
       });
@@ -544,9 +554,10 @@ struct EditAccount {
 
   // 实际写入：与旧实现一致，只更新元数据字段。
   private async persistSave(issuer: string, account: string): Promise<void> {
-    if (this.busy || this.closing) {
+    if (this.busy || this.closing || this.appLockLocked) {
       return;
     }
+    const revision: number = this.lockRevision;
     this.busy = true;
     this.errorText = '';
     try {
@@ -564,6 +575,7 @@ struct EditAccount {
         createdAt: this.createdAt
       };
       await updateAccount(record);
+      if (this.appLockLocked || this.closing || revision !== this.lockRevision) return;
       showPopupToast(this.getUIContext(), '已保存');
       this.getUIContext().getRouter().back();
     } catch (err) {
@@ -591,13 +603,10 @@ struct EditAccount {
 
   // 复制 otpauth 链接（含密钥），提示用户谨慎分享。
   private async copyExportUri(): Promise<void> {
+    if (this.appLockLocked || this.closing) return;
     try {
       const uri: string = this.buildExportUri();
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, uri);
-      const property: pasteboard.PasteDataProperty = data.getProperty();
-      property.shareOption = pasteboard.ShareOption.LOCALDEVICE;
-      data.setProperty(property);
-      await pasteboard.getSystemPasteboard().setData(data);
+      copySensitiveText(uri);
       showPopupToast(this.getUIContext(), '已复制 otpauth 链接（含密钥，谨慎分享）');
     } catch (err) {
       showPopupToast(this.getUIContext(), '复制失败');
@@ -606,37 +615,14 @@ struct EditAccount {
 
   // 显示/收起二维码；@Watch 会同步切换窗口防截屏。
   private toggleQr(): void {
+    if (this.appLockLocked || this.closing) return;
     this.exportUri = this.buildExportUri();
     this.showQr = !this.showQr;
   }
 
-  // 调整自定义顺序：top/up/down；调整后重新 load，避免保存时写回旧 sortOrder。
-  private async doMove(action: string): Promise<void> {
-    if (this.editingId.length === 0 || this.busy) {
-      return;
-    }
-    this.busy = true;
-    try {
-      if (action === 'top') {
-        await moveAccountToTop(this.editingId);
-      } else if (action === 'up') {
-        await moveAccountUp(this.editingId);
-      } else {
-        await moveAccountDown(this.editingId);
-      }
-      // 重新读取，避免之后"保存"把旧 sortOrder 写回去覆盖刚调整的顺序
-      await this.load();
-      showPopupToast(this.getUIContext(), '顺序已调整（列表需为「自定义顺序」排序）');
-    } catch (err) {
-      this.errorText = '调整顺序失败：' + (err as Error).message;
-    } finally {
-      this.busy = false;
-    }
-  }
-
   // 删除前确认；删除成功后返回首页并刷新。
   private confirmDelete(): void {
-    if (this.editingId.length === 0) {
+    if (this.editingId.length === 0 || this.appLockLocked || this.closing || this.busy) {
       return;
     }
     const id: string = this.editingId;
@@ -659,12 +645,18 @@ struct EditAccount {
   }
 
   private async remove(id: string): Promise<void> {
+    if (this.appLockLocked || this.closing || this.busy) return;
+    const revision: number = this.lockRevision;
+    this.busy = true;
     try {
       await deleteAccount(id);
+      if (this.appLockLocked || this.closing || revision !== this.lockRevision) return;
       showPopupToast(this.getUIContext(), '已删除');
       this.getUIContext().getRouter().back();
     } catch (err) {
       this.errorText = '删除失败，请重试';
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -699,9 +691,9 @@ struct EditAccount {
   @Builder
   pageContent() {
     Column() {
-      if (this.loaded && this.errorText.length > 0) {
+      if (this.loaded && this.loadError.length > 0) {
         Column({ space: 12 }) {
-          Text(this.errorText)
+          Text(this.loadError)
             .fontSize(14)
             .fontColor($r('app.color.danger'))
           Button('返回')

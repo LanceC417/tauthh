@@ -174,6 +174,24 @@ check(options.every((item) => typeof item.key === 'string' && item.key.length > 
   '可选品牌缺少 key/name');
 check(new Set(options.map((item) => item.key)).size === options.length, '可选品牌 key 重复');
 
+// 署名：每个取自 Iconify 图标集的品牌，都要在随包的许可文件里列在对应图标集与许可证下面，应用内也要能打开。
+const LICENSES = {
+  arcticons: 'CC BY-SA 4.0', selfhst: 'CC BY 4.0', mdi: 'Apache-2.0', 'ant-design': 'MIT', bi: 'MIT', devicon: 'MIT',
+  thesvg: 'MIT', 'token-branded': 'MIT', cib: 'CC0 1.0', 'simple-icons': 'CC0 1.0'
+};
+const noticePath = path.join(PROJECT, 'app/entry/src/main/resources/rawfile/licenses/icons.txt');
+const notice = fs.existsSync(noticePath) ? fs.readFileSync(noticePath, 'utf8') : '';
+for (const item of config.filter((entry) => entry.source.startsWith('iconify:'))) {
+  const set = item.source.split(':')[1];
+  const section = notice.split('\n\n').find((block) => block.includes(`[${set}]`)) ?? '';
+  check(LICENSES[set] !== undefined && section.includes(LICENSES[set]), `图标集 ${set} 缺少许可说明`);
+  check(section.includes(item.name), `许可文件未列出 ${item.name}（${set}）`);
+}
+const settingsPage = fs.readFileSync(path.join(PROJECT, 'app/entry/src/main/ets/pages/Settings.ets'), 'utf8');
+for (const file of fs.readdirSync(path.dirname(noticePath))) {
+  check(settingsPage.includes(`licenses/${file}`), `设置页的开源许可没有展示 ${file}`);
+}
+
 if (failed === 0) {
   console.log(`  全部通过：${config.length} 个品牌图标、${samples.length} 个映射样例`);
   console.log(`  审核 ${auditedColors} 个颜色：深色卡片最低 ${minRatio.toFixed(2)}:1，深色选中底最低 ${minSelectedRatio.toFixed(2)}:1`);

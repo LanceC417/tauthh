@@ -117,6 +117,14 @@ NODE_TEST_FILES=(
   "tools/importSessionGuard.test.mjs"
   "tools/appLockGuard.test.mjs"
   "tools/firstLaunchPrivacy.test.mjs"
+  "tools/appLockAuthRequest.test.mjs"
+  "tools/appLockUnlockFlow.test.mjs"
+  "tools/lockInterruption.test.mjs"
+  "tools/popupMaterial.test.mjs"
+  "tools/settingsLayout.test.mjs"
+  "tools/fileBytes.test.mjs"
+  "tools/buildScripts.test.mjs"
+  "tools/secureClipboard.test.mjs"
 )
 NODE_TEST_EXISTING=()
 NODE_TEST_MISSING=0

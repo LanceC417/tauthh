@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 
 const src = (file) => readFileSync(new URL('../app/entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
@@ -39,4 +40,38 @@ test('native confirmations, backup/restore and migration password dialogs use th
     assert.equal((source.match(/autoCancel: false/g) ?? []).length, count);
     assert.equal((source.match(/systemMaterial: dialogMaterial\(\)/g) ?? []).length, count);
   }
+});
+
+test('系统确认框不随应用锁关闭：锁定时点确认按取消处理，不执行删除等操作', () => {
+  const code = stripTypeScriptTypes(body(material, 'showPopupAlert') + '\n}\n' + body(material, 'unlockedGeneration') + '\n}\n');
+  let locked = false;
+  let generation = 1;
+  const deps = {
+    DialogButtonStyle: {}, Color: {}, BlurStyle: {}, $r: () => '', deviceInfo: { apiAvailable: () => false },
+    dialogMaterial: () => undefined, dialogWidth: () => 0, showPopupToast: (_, text) => log.push(text),
+    AppLockGate: { get: () => ({ unlockedGeneration: () => locked ? -1 : generation }) }
+  };
+  const log = [];
+  const show = new Function(...Object.keys(deps), code + ';return showPopupAlert;')(...Object.values(deps));
+  let shown = null;
+  const open = () => show({ showAlertDialog: (options) => { shown = options; } }, {
+    primaryButton: { value: '取消', action: () => log.push('cancel') },
+    secondaryButton: { value: '删除', action: () => log.push('delete') }
+  });
+  open();
+  shown.secondaryButton.action();
+  assert.deepEqual(log.splice(0), ['delete']);
+  open();
+  locked = true;
+  shown.secondaryButton.action();
+  assert.equal(log[0], 'cancel');
+  assert.match(log[1], /应用已锁定/);
+  assert.equal(log.includes('delete'), false);
+  log.splice(0);
+  locked = false;
+  open();
+  generation++;
+  shown.secondaryButton.action();
+  assert.equal(log[0], 'cancel');
+  assert.equal(log.includes('delete'), false);
 });

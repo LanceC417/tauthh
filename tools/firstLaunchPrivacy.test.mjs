@@ -32,3 +32,26 @@ test('setup and settings share the same complete local policy', () => {
   assert.match(policy, /不联网、不收集、不上传/);
   assert.match(policy, /应用市场页面联系开发者/);
 });
+test('应用内、草稿、官网三份隐私政策与代码行为一致', () => {
+  const root = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  const app = JSON.parse(root('app/AppScope/app.json5')).app;
+  const iterations = Number(read('lib/backup.ets').match(/PBKDF2_ITERATIONS: number = (\d+)/)[1]);
+  assert.ok(iterations >= 600000, '备份密码派生强度不低于 OWASP 建议');
+  const policies = {
+    app: read('components/PrivacyPolicyContent.ets'),
+    draft: root('docs/隐私政策草稿.md'),
+    website: root('website/src/pages/PrivacyPage.vue')
+  };
+  const dates = new Set();
+  for (const [name, text] of Object.entries(policies)) {
+    assert.ok(text.includes('PBKDF2-SHA256 ' + iterations / 10000 + ' 万次'), name + '：加密参数');
+    assert.ok(text.includes('下载/TauthH'), name + '：默认备份位置');
+    assert.ok(text.includes('v' + app.versionName) && text.includes('build ' + app.versionCode), name + '：适用版本');
+    assert.ok(text.includes('应用市场页面联系开发者'), name + '：联系方式');
+    assert.match(text, /禁止截屏.*可在设置里关闭.*二维码.*始终/, name + '：防截屏范围');
+    for (const permission of ['相机', '生物识别', '隐私窗口']) assert.ok(text.includes(permission), name + '：' + permission);
+    dates.add(text.match(/更新时间：(\d{4}-\d{2}-\d{2})/)?.[1]);
+  }
+  assert.equal(dates.size, 1);
+  assert.ok(!dates.has(undefined));
+});

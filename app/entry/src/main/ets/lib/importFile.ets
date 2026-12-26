@@ -8,6 +8,8 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IMPORT_MAX_FILE_CHARS } from './totp';
 
 /** 选中的导入文件：name 只用于展示来源，text 交给 lib/totp.ts 的格式识别。 */
@@ -40,7 +42,9 @@ export async function pickImportFile(context: common.UIAbilityContext): Promise<
       let uris: Array<string>;
       try {
         uris = await documentPicker.select(options);
-      } catch (_) {
+      } catch (err) {
+        // 系统没有区分“取消”和“选择器故障”的错误码：只记错误码，便于真机排查。
+        hilog.warn(0x0000, 'tauthh', 'import picker ended with code %{public}d', (err as BusinessError).code ?? -1);
         // 用户取消时部分系统版本会以异常返回。取消不是错误：返回 null，
         // 调用方必须静默复位 busy，不显示错误、不写状态。
         return null;

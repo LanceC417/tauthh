@@ -13,6 +13,8 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { writeAllBytes } from './fileBytes';
+import { AppLockGate } from './appLockGate';
 import { getBackupDirUri, setBackupDirUri } from './settings';
 
 const TAG: string = 'tauthh';
@@ -151,22 +153,6 @@ export function backupDirLabel(dirUri: string): string {
   return relative.length > 0 ? '下载/' + relative : '下载/' + DIR_NAME;
 }
 
-/** 同步写入一个文件；调用方负责在 URI/沙箱路径之间重试。 */
-function writeFile(target: string, data: Uint8Array): void {
-  try {
-    const file: fs.File = fs.openSync(target, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-    try {
-      const copy: Uint8Array = new Uint8Array(data.length);
-      copy.set(data);
-      fs.writeSync(file.fd, copy.buffer as ArrayBuffer);
-    } finally {
-      fs.closeSync(file);
-    }
-  } catch (err) {
-    throw err as Error;
-  }
-}
-
 /**
  * 解析默认备份目录。只应在导出备份时调用：
  * 第一次会创建 Download/TauthH（或系统给应用分配的 Download 目录），之后复用。
@@ -189,7 +175,13 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
     const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
     options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
     options.newFileNames = [PLACEHOLDER_NAME];
-    const uris: Array<string> = await documentPicker.save(options);
+    const token: number = AppLockGate.get().beginSystemFlow('获取默认备份目录');
+    let uris: Array<string>;
+    try {
+      uris = await documentPicker.save(options);
+    } finally {
+      AppLockGate.get().endSystemFlow(token);
+    }
     if (uris.length === 0) {
       throw new Error('未获得默认备份目录授权');
     }
@@ -254,9 +246,11 @@ export async function ensureBackupDir(context: common.UIAbilityContext): Promise
  * 用户要求：导出备份时自动选择默认目录，且目录只在此时创建。
  */
 export async function saveBackupToDefaultDir(context: common.UIAbilityContext,
-  data: Uint8Array): Promise<BackupFileResult> {
+  data: Uint8Array, isCurrent: () => boolean = (): boolean => true): Promise<BackupFileResult> {
   const dirUri: string = await ensureBackupDir(context);
-  const fileName: string = 'TauthH-backup-' + fileStamp(new Date()) + '.ahbk';
+  if (!isCurrent()) throw new Error('备份会话已取消');
+  const now: Date = new Date();
+  const fileName: string = 'TauthH-backup-' + fileStamp(now) + '-' + String(now.getMilliseconds()).padStart(3, '0') + '.ahbk';
   const uriTarget: string = dirUri + '/' + encodeURIComponent(fileName);
   const pathTarget: string = toSandboxPath(dirUri) + '/' + fileName;
   const targets: string[] = [uriTarget];
@@ -265,8 +259,9 @@ export async function saveBackupToDefaultDir(context: common.UIAbilityContext,
   }
   let lastError: Error | null = null;
   for (let i = 0; i < targets.length; i++) {
+    if (!isCurrent()) throw new Error('备份会话已取消');
     try {
-      writeFile(targets[i], data);
+      writeAllBytes(targets[i], data);
       hilog.info(0x0000, TAG, 'backup written: %{public}s', fileName);
       return {
         dirUri: dirUri,

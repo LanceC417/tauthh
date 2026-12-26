@@ -48,6 +48,8 @@ export interface ParsedOtpAuth {
 
 export interface GoogleMigrationResult {
   accounts: ParsedOtpAuth[];
+  /** 本页里无法导入的账号（算法 / 位数 / 类型不支持或缺少密钥）；不影响同页其余账号。 */
+  skipped: ImportSkip[];
   version: number;
   batchSize: number;
   batchIndex: number;
@@ -642,7 +644,8 @@ function gaType(value: number): string {
   throw new Error('Google 迁移数据包含不支持的类型: ' + String(value));
 }
 
-function readMigrationAccount(data: Uint8Array): ParsedOtpAuth {
+/** 读取一条迁移账号：数据本身截断直接抛错；仅仅是不支持时记入 skipped。 */
+function readMigrationAccount(data: Uint8Array, accounts: ParsedOtpAuth[], skipped: ImportSkip[]): void {
   const reader: ProtoReader = new ProtoReader(data);
   let secret: Uint8Array = new Uint8Array(0);
   let name: string = '';
@@ -673,24 +676,33 @@ function readMigrationAccount(data: Uint8Array): ParsedOtpAuth {
     }
   }
 
-  if (secret.length === 0) {
-    throw new Error('Google 迁移账号缺少 secret');
-  }
   let accountName: string = name;
   if (accountName.length === 0) {
     accountName = issuer.length > 0 ? issuer : '未命名账号';
   }
-  return {
-    type: gaType(typeValue),
-    issuer: issuer,
-    account: accountName,
-    secretBase32: base32Encode(secret),
-    secret: secret,
-    algorithm: gaAlgorithm(algorithmValue),
-    digits: gaDigits(digitsValue),
-    period: 30,
-    counter: counterValue
-  };
+  try {
+    if (secret.length === 0) {
+      throw new Error('Google 迁移账号缺少 secret');
+    }
+    accounts.push({
+      type: gaType(typeValue),
+      issuer: issuer,
+      account: accountName,
+      secretBase32: base32Encode(secret),
+      secret: secret,
+      algorithm: gaAlgorithm(algorithmValue),
+      digits: gaDigits(digitsValue),
+      period: 30,
+      counter: counterValue
+    });
+  } catch (err) {
+    const label: string = issuer.length > 0 && issuer !== accountName ? issuer + ' · ' + accountName : accountName;
+    skipped.push({
+      source: 'Google Authenticator 迁移二维码',
+      name: sanitizeImportedName(label),
+      reason: (err as Error).message
+    });
+  }
 }
 
 /** 解析 Google Authenticator 迁移二维码里的 protobuf（otpauth-migration://）。 */
@@ -698,6 +710,7 @@ export function parseGoogleMigrationPayload(base64Data: string): GoogleMigration
   const bytes: Uint8Array = base64Decode(base64Data);
   const reader: ProtoReader = new ProtoReader(bytes);
   const accounts: ParsedOtpAuth[] = [];
+  const skipped: ImportSkip[] = [];
   let version: number = 0;
   let batchSize: number = 0;
   let batchIndex: number = 0;
@@ -706,7 +719,7 @@ export function parseGoogleMigrationPayload(base64Data: string): GoogleMigration
   while (reader.hasMore()) {
     const field: ProtoField = reader.readField();
     if (field.number === 1 && field.wire === 2) {
-      accounts.push(readMigrationAccount(reader.readBytes()));
+      readMigrationAccount(reader.readBytes(), accounts, skipped);
     } else if (field.number === 2 && field.wire === 0) {
       version = reader.readVarint();
     } else if (field.number === 3 && field.wire === 0) {
@@ -722,6 +735,7 @@ export function parseGoogleMigrationPayload(base64Data: string): GoogleMigration
 
   return {
     accounts: accounts,
+    skipped: skipped,
     version: version,
     batchSize: batchSize,
     batchIndex: batchIndex,
@@ -741,7 +755,8 @@ export function parseGoogleMigrationUri(uri: string): GoogleMigrationResult {
   }
   const query: string = text.substring(queryIndex + 1);
   const params: QueryParam[] = parseQuery(query);
-  const dataParam: string = findParam(params, 'data');
+  // parseQuery 按表单规则把加号变成空格；data 是 Base64，未转义的加号要还原，否则密钥会悄悄错位。
+  const dataParam: string = findParam(params, 'data').split(' ').join('+');
   if (dataParam.length === 0) {
     throw new Error('迁移链接缺少 data 参数');
   }
@@ -1330,12 +1345,14 @@ export interface GoogleBatchState {
   rawPageIndexes: number[];
   pageUris: string[];
   pageAccounts: ParsedOtpAuth[][];
+  pageSkipped: ImportSkip[][];
   baseMode: string; // 'unknown' | 'zero' | 'one'
   missingPages: number[];
   duplicatePageIndexes: number[];
   complete: boolean;
   accounts: ParsedOtpAuth[];
   duplicateAccounts: number;
+  skippedAccounts: ImportSkip[];
 }
 
 function emptyGoogleBatchState(): GoogleBatchState {
@@ -1346,12 +1363,14 @@ function emptyGoogleBatchState(): GoogleBatchState {
     rawPageIndexes: [],
     pageUris: [],
     pageAccounts: [],
+    pageSkipped: [],
     baseMode: 'unknown',
     missingPages: [],
     duplicatePageIndexes: [],
     complete: false,
     accounts: [],
-    duplicateAccounts: 0
+    duplicateAccounts: 0,
+    skippedAccounts: []
   };
 }
 
@@ -1402,10 +1421,13 @@ function normalizeGooglePageAccounts(accounts: ParsedOtpAuth[]): ParsedOtpAuth[]
   return out;
 }
 
-function googlePageContentKey(accounts: ParsedOtpAuth[]): string {
+function googlePageContentKey(accounts: ParsedOtpAuth[], skipped: ImportSkip[]): string {
   const parts: string[] = [];
   for (let i = 0; i < accounts.length; i++) {
     parts.push(importIdentityKey(accounts[i]));
+  }
+  for (let i = 0; i < skipped.length; i++) {
+    parts.push('skipped:' + skipped[i].name + ':' + skipped[i].reason);
   }
   return parts.join('\n');
 }
@@ -1464,6 +1486,12 @@ function finalizeGoogleBatchState(state: GoogleBatchState): GoogleBatchState {
       }
     }
   }
+  const skippedAccounts: ImportSkip[] = [];
+  for (let i = 0; i < state.pageSkipped.length; i++) {
+    for (let j = 0; j < state.pageSkipped[i].length; j++) {
+      skippedAccounts.push(state.pageSkipped[i][j]);
+    }
+  }
   return {
     version: state.version,
     batchId: state.batchId,
@@ -1471,12 +1499,14 @@ function finalizeGoogleBatchState(state: GoogleBatchState): GoogleBatchState {
     rawPageIndexes: state.rawPageIndexes,
     pageUris: state.pageUris,
     pageAccounts: state.pageAccounts,
+    pageSkipped: state.pageSkipped,
     baseMode: baseMode,
     missingPages: missing,
     duplicatePageIndexes: state.duplicatePageIndexes,
     complete: baseMode !== 'unknown' && missing.length === 0,
     accounts: accounts,
-    duplicateAccounts: duplicateAccounts
+    duplicateAccounts: duplicateAccounts,
+    skippedAccounts: skippedAccounts
   };
 }
 
@@ -1507,16 +1537,19 @@ export function appendGoogleBatchPage(state: GoogleBatchState, page: GoogleMigra
   }
   let duplicatePage: boolean = false;
   let previousPageAccounts: ParsedOtpAuth[] = [];
+  let previousPageSkipped: ImportSkip[] = [];
   let previousPageIndex: number = -1;
   for (let i = 0; i < state.rawPageIndexes.length; i++) {
     if (state.rawPageIndexes[i] === result.batchIndex) {
       previousPageIndex = i;
       previousPageAccounts = state.pageAccounts[i];
+      previousPageSkipped = state.pageSkipped[i];
       break;
     }
   }
   if (previousPageIndex >= 0) {
-    if (googlePageContentKey(previousPageAccounts) === googlePageContentKey(pageAccounts)) {
+    if (googlePageContentKey(previousPageAccounts, previousPageSkipped) ===
+      googlePageContentKey(pageAccounts, result.skipped)) {
       duplicatePage = true;
     } else {
       throw new Error('同一页二维码的内容不一致，请重新扫描这一页');
@@ -1529,12 +1562,14 @@ export function appendGoogleBatchPage(state: GoogleBatchState, page: GoogleMigra
     rawPageIndexes: state.rawPageIndexes.slice(),
     pageUris: state.pageUris.slice(),
     pageAccounts: state.pageAccounts.slice(),
+    pageSkipped: state.pageSkipped.slice(),
     baseMode: state.baseMode,
     missingPages: state.missingPages.slice(),
     duplicatePageIndexes: state.duplicatePageIndexes.slice(),
     complete: state.complete,
     accounts: state.accounts.slice(),
-    duplicateAccounts: state.duplicateAccounts
+    duplicateAccounts: state.duplicateAccounts,
+    skippedAccounts: state.skippedAccounts.slice()
   };
   if (duplicatePage) {
     if (next.duplicatePageIndexes.indexOf(result.batchIndex) < 0) {
@@ -1544,6 +1579,7 @@ export function appendGoogleBatchPage(state: GoogleBatchState, page: GoogleMigra
     next.rawPageIndexes.push(result.batchIndex);
     next.pageUris.push(page.uri);
     next.pageAccounts.push(pageAccounts);
+    next.pageSkipped.push(result.skipped);
   }
   return finalizeGoogleBatchState(next);
 }
@@ -1835,35 +1871,40 @@ export async function decryptAegisVault(text: string, password: string, crypto: 
   const contentNonce: Uint8Array = hexDecode(params.nonce);
   const contentTag: Uint8Array = hexDecode(params.tag);
   const contentCiphertext: Uint8Array = base64Decode(vault.db);
-  let lastError: Error = new Error('密码错误，无法解密 Aegis 备份');
+  // 只有“主密钥校验不通过”才算密码错误；参数、设备能力和内容损坏各自如实报错。
+  let slotError: string = '';
   for (let i = 0; i < passwordSlots.length; i++) {
     const slot: AegisSlot = passwordSlots[i];
+    let wrappingKey: Uint8Array;
+    let slotNonce: Uint8Array;
+    let slotTag: Uint8Array;
+    let slotCiphertext: Uint8Array;
     try {
       aegisCheckKdf(slot);
-      const salt: Uint8Array = hexDecode(slot.salt);
-      const wrappingKey: Uint8Array = await crypto.scrypt(password, salt, slot.n, slot.r, slot.p, 32);
-      const slotNonce: Uint8Array = hexDecode(slot.key_params.nonce);
-      const slotTag: Uint8Array = hexDecode(slot.key_params.tag);
-      const slotCiphertext: Uint8Array = hexDecode(slot.key);
-      const masterKey: Uint8Array = await crypto.aesGcmDecrypt(wrappingKey, slotNonce, slotCiphertext, slotTag);
-      const plaintext: Uint8Array = await crypto.aesGcmDecrypt(masterKey, contentNonce, contentCiphertext, contentTag);
-      const plaintextText: string = utf8Decode(plaintext);
-      let content: AegisContent;
-      try {
-        content = JSON.parse(plaintextText) as AegisContent;
-      } catch (err) {
-        throw new Error('Aegis 备份内容不是有效 JSON');
-      }
-      return aegisResultFromContent(content, 'Aegis 备份');
+      slotNonce = hexDecode(slot.key_params.nonce);
+      slotTag = hexDecode(slot.key_params.tag);
+      slotCiphertext = hexDecode(slot.key);
+      wrappingKey = await crypto.scrypt(password, hexDecode(slot.salt), slot.n, slot.r, slot.p, 32);
     } catch (err) {
-      const message: string = (err as Error).message;
-      if (message.indexOf('不支持') >= 0 || message.indexOf('异常') >= 0 || message.indexOf('超出移动设备') >= 0) {
-        throw err;
-      }
-      lastError = err as Error;
+      slotError = '无法计算 Aegis 备份密钥：' + (err as Error).message;
+      continue;
     }
+    let masterKey: Uint8Array;
+    try {
+      masterKey = await crypto.aesGcmDecrypt(wrappingKey, slotNonce, slotCiphertext, slotTag);
+    } catch (err) {
+      continue;
+    }
+    let content: AegisContent;
+    try {
+      const plaintext: Uint8Array = await crypto.aesGcmDecrypt(masterKey, contentNonce, contentCiphertext, contentTag);
+      content = JSON.parse(utf8Decode(plaintext)) as AegisContent;
+    } catch (err) {
+      throw new Error('密码正确，但 Aegis 备份内容已损坏，请重新导出');
+    }
+    return aegisResultFromContent(content, 'Aegis 备份');
   }
-  throw new Error('密码错误，无法解密 Aegis 备份');
+  throw new Error(slotError.length > 0 ? slotError : '密码错误，无法解密 Aegis 备份');
 }
 
 
@@ -2517,6 +2558,23 @@ function stripCodeDisplayParam(uri: string): string {
 }
 
 /**
+ * 历史备份中可能用逗号连接多条 otpauth URI。只有逗号后面紧跟 otpauth:// 才是分隔符，
+ * 其余逗号属于站点名等内容（例如 issuer=Foo, Inc），必须原样保留，否则后面的参数会丢失。
+ */
+function splitJoinedOtpAuthUris(line: string): string[] {
+  const parts: string[] = line.split(',');
+  const uris: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].trim().indexOf('otpauth://') === 0) {
+      uris.push(parts[i].trim());
+    } else if (uris.length > 0 && parts[i].trim().length > 0) {
+      uris[uris.length - 1] = uris[uris.length - 1] + ',' + parts[i];
+    }
+  }
+  return uris;
+}
+
+/**
  * 解析 Ente Auth 的明文 .txt 导出：逐行 otpauth URI，去掉历史 codeDisplay 参数，
  * 兼容历史“逗号分隔”与带 BOM/双引号的备份行；非 otpauth 行记为跳过。
  */
@@ -2535,17 +2593,11 @@ export function parseEntePlaintextExport(text: string, sourceLabel: string): Imp
         continue;
       }
     }
-    // 历史备份中可能用逗号连接多条 otpauth URI。
-    const parts: string[] = line.split(',');
-    const buffer: string[] = [];
-    for (let j = 0; j < parts.length; j++) {
-      const part: string = parts[j].trim();
-      if (part.indexOf('otpauth://') === 0) {
-        buffer.push(stripCodeDisplayParam(part));
+    const uris: string[] = splitJoinedOtpAuthUris(line);
+    if (uris.length > 0) {
+      for (let j = 0; j < uris.length; j++) {
+        cleanedLines.push(stripCodeDisplayParam(uris[j]));
       }
-    }
-    if (buffer.length > 0) {
-      cleanedLines.push(buffer.join('\n'));
       continue;
     }
     if (line.indexOf('otpauth://') === 0) {
@@ -2677,6 +2729,46 @@ export async function decryptEnteBackup(text: string, password: string, crypto: 
 // 文件格式探测：一个入口决定交给哪个解析器
 // ---------------------------------------------------------------------------
 
+/** 各来源 JSON 导出用于识别格式的顶层字段；只判断有没有，不校验内容。 */
+interface ImportJsonProbe {
+  kdfParams?: object;
+  encryptedData?: string;
+  schemaVersion?: number;
+  services?: object;
+  servicesEncrypted?: string;
+  encrypted?: boolean;
+  items?: object;
+  header?: object;
+  db?: object | string;
+}
+
+/**
+ * 按顶层字段识别 JSON 导出格式。必须解析整份 JSON：真实导出里关键字段可能排在账号列表之后
+ * （2FAS Android 的 schemaVersion 就在 services 后面），只看文件开头会漏判。
+ */
+function detectJsonImportFormat(text: string): string {
+  let probe: ImportJsonProbe;
+  try {
+    probe = JSON.parse(text) as ImportJsonProbe;
+  } catch (err) {
+    return IMPORT_FILE_UNKNOWN;
+  }
+  if (probe.kdfParams !== undefined && probe.encryptedData !== undefined) {
+    return IMPORT_FILE_ENTE_ENCRYPTED;
+  }
+  if (probe.schemaVersion !== undefined &&
+    (probe.services !== undefined || probe.servicesEncrypted !== undefined)) {
+    return IMPORT_FILE_2FAS;
+  }
+  if (probe.encrypted !== undefined && probe.items !== undefined) {
+    return IMPORT_FILE_BITWARDEN_JSON;
+  }
+  if (probe.header !== undefined && probe.db !== undefined) {
+    return IMPORT_FILE_AEGIS;
+  }
+  return IMPORT_FILE_UNKNOWN;
+}
+
 /** 根据内容粗判迁移文件格式（用于文件选择后的分发）。 */
 export function detectImportFileFormat(text: string): string {
   const trimmed: string = stripLeadingBom(text).trim();
@@ -2684,21 +2776,7 @@ export function detectImportFileFormat(text: string): string {
     return IMPORT_FILE_UNKNOWN;
   }
   if (trimmed.charAt(0) === '{') {
-    const firstBrace: string = trimmed.substring(0, Math.min(trimmed.length, 4096));
-    if (firstBrace.indexOf('"kdfParams"') >= 0 && firstBrace.indexOf('"encryptedData"') >= 0) {
-      return IMPORT_FILE_ENTE_ENCRYPTED;
-    }
-    if (firstBrace.indexOf('"schemaVersion"') >= 0 &&
-      (firstBrace.indexOf('"services"') >= 0 || firstBrace.indexOf('"servicesEncrypted"') >= 0)) {
-      return IMPORT_FILE_2FAS;
-    }
-    if (firstBrace.indexOf('"encrypted"') >= 0 && firstBrace.indexOf('"items"') >= 0) {
-      return IMPORT_FILE_BITWARDEN_JSON;
-    }
-    if (firstBrace.indexOf('"header"') >= 0 && firstBrace.indexOf('"db"') >= 0) {
-      return IMPORT_FILE_AEGIS;
-    }
-    return IMPORT_FILE_UNKNOWN;
+    return detectJsonImportFormat(trimmed);
   }
   const lines: string[] = trimmed.split('\n');
   let firstNonEmpty: string = '';
@@ -2738,17 +2816,17 @@ export function detectImportFileFormat(text: string): string {
 // 2. 同名不同：issuer + account（trim 后）相同但凭据或参数不同 → conflict，
 //    默认跳过不覆盖；用户显式 includeConflicts=true 时作为新 id 副本写入；
 // 3. 其余 → new（可写入）。
-// 无效条目（缺 id/密钥/名称、字段非法、非 TOTP）归入 duplicate（跳过语义），
-// 保证无论 includeConflicts 如何都不会把非法条目写进存储。
+// 无效条目（缺 id/密钥/名称、字段非法、非 TOTP）单独归入 invalid，始终跳过，
+// 保证无论 includeConflicts 如何都不会把非法条目写进存储，也不会被说成“已存在”。
 // 批内同样先按凭据判重、再按名称判冲突；先出现的条目优先。
-// 计数恒等式：newCount + duplicateCount + conflictCount === items.length，
+// 计数恒等式：newCount + duplicateCount + conflictCount + invalidCount === items.length，
 // writableCount = newCount + (includeConflicts ? conflictCount : 0)。
 // 页面在真正写入前必须重新加载本机账号并重新调用本函数复算，避免确认框展示后
 // 本机数据变化导致误判。
 // ---------------------------------------------------------------------------
 
-/** 恢复决策：new=可写入；duplicate=完全重复/无效，始终跳过；conflict=同名不同，默认跳过。 */
-export type RestoreDecision = 'new' | 'duplicate' | 'conflict';
+/** 恢复决策：new=可写入；duplicate=完全重复，始终跳过；conflict=同名不同，默认跳过；invalid=无法恢复，始终跳过。 */
+export type RestoreDecision = 'new' | 'duplicate' | 'conflict' | 'invalid';
 
 /** 单条恢复条目的判定结果。 */
 export interface RestoreItem {
@@ -2761,12 +2839,14 @@ export interface RestoreItem {
   existingMatchId: string;
 }
 
-/** 恢复计划：计数恒等式 new+duplicate+conflict === items.length。 */
+/** 恢复计划：计数恒等式 new+duplicate+conflict+invalid === items.length。 */
 export interface RestorePlan {
   items: RestoreItem[];
   newCount: number;
   duplicateCount: number;
   conflictCount: number;
+  /** 数据不完整或类型不支持、无法恢复的条数。 */
+  invalidCount: number;
   /** 实际可写入条数：newCount + (includeConflicts ? conflictCount : 0)。 */
   writableCount: number;
 }
@@ -2822,6 +2902,35 @@ export function findNameConflict(existing: StoredAccount[], issuer: string, acco
   return null;
 }
 
+/** 新增单个账号前与本机账号比对：new=可直接写入；exists=已存在；conflict=同名但密钥或参数不同。 */
+export type NewAccountCheck = 'new' | 'exists' | 'conflict';
+
+/** 没有同名账号就是 new；有同名时，凭据已在本机任一账号中存在算 exists，否则算 conflict。 */
+export function checkNewAccount(existing: StoredAccount[], target: StoredAccount): NewAccountCheck {
+  if (findNameConflict(existing, target.record.issuer, target.record.account, '') === null) {
+    return 'new';
+  }
+  const targetKey: string = restoreCredentialKey(target.record, target.secret);
+  for (let i = 0; i < existing.length; i++) {
+    if (restoreCredentialKey(existing[i].record, existing[i].secret) === targetKey) {
+      return 'exists';
+    }
+  }
+  return 'conflict';
+}
+
+/** 同名账号另存时使用的账号名：追加「（新）」，仍重名则编号，避免两份无法区分而误删。 */
+export function distinctAccountName(existing: StoredAccount[], issuer: string, account: string): string {
+  const base: string = account.trim();
+  let candidate: string = base + '（新）';
+  let index: number = 2;
+  while (findNameConflict(existing, issuer, candidate, '') !== null) {
+    candidate = base + '（新' + String(index) + '）';
+    index = index + 1;
+  }
+  return candidate;
+}
+
 /**
  * 计算恢复计划（纯函数，不读写存储）。
  * existing 是"本机已有账号"，sources 是"备份文件里的账号"，二者都是当前时刻快照。
@@ -2845,11 +2954,15 @@ export function planRestoreBackup(sources: StoredAccount[], existing: StoredAcco
   // 批内已出现过的条目：先看凭据（完全重复合并），再看名称（同名不同判冲突）。
   const batchCredentials: Map<string, StoredAccount> = new Map<string, StoredAccount>();
   const batchNames: Map<string, StoredAccount> = new Map<string, StoredAccount>();
+  // 已判为冲突的条目：名称与凭据都相同的后续条目才算重复。名字不同的不能并入，
+  // 因为冲突条目默认不写入，并进去会让这份凭据整个丢掉。
+  const batchConflicts: Map<string, StoredAccount> = new Map<string, StoredAccount>();
 
   const items: RestoreItem[] = [];
   let newCount: number = 0;
   let duplicateCount: number = 0;
   let conflictCount: number = 0;
+  let invalidCount: number = 0;
 
   for (let i = 0; i < sources.length; i++) {
     const source: StoredAccount = sources[i];
@@ -2857,12 +2970,12 @@ export function planRestoreBackup(sources: StoredAccount[], existing: StoredAcco
     if (skipReason.length > 0) {
       const skipped: RestoreItem = {
         source: source,
-        decision: 'duplicate',
+        decision: 'invalid',
         reason: skipReason,
         existingMatchId: ''
       };
       items.push(skipped);
-      duplicateCount = duplicateCount + 1;
+      invalidCount = invalidCount + 1;
       continue;
     }
     const credentialKey: string = restoreCredentialKey(source.record, source.secret);
@@ -2880,6 +2993,19 @@ export function planRestoreBackup(sources: StoredAccount[], existing: StoredAcco
       duplicateCount = duplicateCount + 1;
       continue;
     }
+    const conflictKey: string = nameKey + RESTORE_NAME_SEPARATOR + credentialKey;
+    const conflictDuplicate: StoredAccount | undefined = batchConflicts.get(conflictKey);
+    if (conflictDuplicate !== undefined) {
+      const duplicate: RestoreItem = {
+        source: source,
+        decision: 'duplicate',
+        reason: '与备份内前一条账号的名称、密钥和参数完全重复，已合并为一条',
+        existingMatchId: conflictDuplicate.record.id
+      };
+      items.push(duplicate);
+      duplicateCount = duplicateCount + 1;
+      continue;
+    }
     const existingConflict: StoredAccount | undefined = existingNames.get(nameKey);
     if (existingConflict !== undefined) {
       const conflict: RestoreItem = {
@@ -2889,6 +3015,7 @@ export function planRestoreBackup(sources: StoredAccount[], existing: StoredAcco
         existingMatchId: existingConflict.record.id
       };
       items.push(conflict);
+      batchConflicts.set(conflictKey, source);
       conflictCount = conflictCount + 1;
       continue;
     }
@@ -2913,6 +3040,7 @@ export function planRestoreBackup(sources: StoredAccount[], existing: StoredAcco
         existingMatchId: batchConflict.record.id
       };
       items.push(conflict);
+      batchConflicts.set(conflictKey, source);
       conflictCount = conflictCount + 1;
       continue;
     }
@@ -2935,6 +3063,7 @@ export function planRestoreBackup(sources: StoredAccount[], existing: StoredAcco
     newCount: newCount,
     duplicateCount: duplicateCount,
     conflictCount: conflictCount,
+    invalidCount: invalidCount,
     writableCount: writableCount
   };
   return plan;

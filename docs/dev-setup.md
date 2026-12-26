@@ -1,13 +1,13 @@
 # 开发环境与构建说明（TauthH）
 
-> 更新日期：2026-12-10。本机已具备命令行构建能力，无需打开 DevEco Studio 也能编译 HAP。
+> 更新日期：2026-12-25。本机已具备命令行构建能力，无需打开 DevEco Studio 也能编译 HAP。
 
 ## 1. 本机环境（已核实）
 
 | 项 | 值 |
 |---|---|
 | DevEco Studio | `/Applications/DevEco-Studio.app`，版本 **6.1.1**（DS-243.24978.46.36.611300） |
-| 内置 SDK | HarmonyOS **6.1.1 / API 24**（`Contents/sdk/default`，sdk-pkg version 6.1.1.125） |
+| 内置 SDK | HarmonyOS **26.0.1 / API 26**（`Contents/sdk/default`，sdk-pkg version 26.0.1.130） |
 | 内置 Node | v18.20.1（`Contents/tools/node`） |
 | hdc | `Contents/sdk/default/openharmony/toolchains/hdc`（未加入 PATH） |
 | hvigor | `Contents/tools/hvigor/bin/hvigorw` |
@@ -39,7 +39,7 @@ Debug 产物在 `app/entry/build/development/outputs/default/`，Release 产物�
 ./scripts/build-unsigned-ascii.sh   # 产物：dist/TauthH-v<versionName>-<versionCode>-unsigned.hap
 ```
 
-脚本默认工作目录 `/tmp/tauthh-ascii-build`（可用 `TAUTHH_ASCII_BUILD_DIR` 覆盖），每次先删除再 `rsync` 复制，排除 `.git`、签名材料、本机产物和缓存；用 `app/build-profile.example.json5` 生成无签名配置，HVIGOR_USER_HOME 与 npm cache 都在临时目录内，可重复运行；失败非零退出，成功后打印绝对路径、SHA-256、大小和「未签名」状态。可用 `DEVECO_HOME` 覆盖 DevEco 路径。
+脚本默认工作目录 `/tmp/tauthh-ascii-build`（可用 `TAUTHH_ASCII_BUILD_DIR` 覆盖），每次先清空再复制，只取 `app/` 下 Git 已跟踪或未被忽略的源码，签名材料、本机产物和缓存不会进入临时目录；自定义目录必须是仓库外的绝对路径，且为空或由本脚本创建过，否则拒绝清空；用 `app/build-profile.example.json5` 生成无签名配置，HVIGOR_USER_HOME 与 npm cache 都在临时目录内，可重复运行；失败非零退出，成功后打印绝对路径、SHA-256、大小和「未签名」状态。可用 `DEVECO_HOME` 覆盖 DevEco 路径。
 
 ## 3. 为什么不直接 `hvigorw`？
 
@@ -85,7 +85,7 @@ Debug 产物在 `app/entry/build/development/outputs/default/`，Release 产物�
   ```bash
   node tools/core.test.mjs
   ```
-- **页面/导入编排**：`node --test tools/*.test.mjs`（migration、importFiles、enteImportFlow、googleScanFlow、importPasswordDialog、importPickerFlow、photoQr、appLockPolicy、restorePlan、accountTx、importSessionGuard、appLockGuard）。
+- **页面/导入编排**：`node --test tools/*.test.mjs`（新增测试文件要同时加进 `scripts/test-all.sh` 的清单，漏加会被 `buildScripts.test.mjs` 拦下）。
 - **工程静态检查**：`python3 tools/check_project.py`（零网络权限、权限/资源一致性、main_pages、主题色、对比度、版本号与设置页一致性等）。
 - **原生加密兼容性**：`python3 tools/ente_native_compat.test.py`（用 DevEco 的 cmake/ninja 编译 ente_crypto_core + libsodium，校验合成向量）。
 - **设备 API（后续）**：在 `entry/src/test` 下用 @ohos/hypium 写设备侧测试（Asset Store、生物识别、cryptoFramework 适配器）。
@@ -98,7 +98,7 @@ app/                                # HarmonyOS 工程
   entry/src/main/ets/
     lib/totp.ts                    # 纯 TS 核心（Base32/HOTP/TOTP/otpauth/GA 迁移解析）
     lib/hmac.ets                   # cryptoFramework HMAC 适配器（设备侧）
-    pages/Index.ets                 # 首页（自检 + 后续账号列表）
+    pages/Index.ets                 # 首页（账号列表与验证码）
     pages/Privacy.ets               # 应用内隐私政策页
   entry/src/main/resources/         # 字符串/颜色/图标等资源（base + dark + en_US）
 tools/core.test.mjs                 # Node 侧核心算法测试

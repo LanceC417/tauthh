@@ -96,6 +96,32 @@ await test('detectImportFileFormat 对无法识别的文件返回 unknown', () =
   assert.equal(detectImportFileFormat('just some text'), IMPORT_FILE_UNKNOWN);
 });
 
+// 回归：旧实现只在前 4096 个字符里找关键字，条目一多、关键字段排在后面就判成 unknown。
+await test('detectImportFileFormat 不受文件大小与字段顺序影响', () => {
+  const template = JSON.parse(twoFasPlain);
+  const services = Array.from({ length: 200 }, (_, i) => ({ ...template.services[0], name: 'Service ' + i }));
+  const large = JSON.stringify({ ...template, services });
+  assert.ok(large.indexOf('"schemaVersion"') > 4096, '样本必须让 schemaVersion 落在 4096 字符之后');
+  assert.equal(detectImportFileFormat(large), IMPORT_FILE_2FAS);
+
+  const folders = Array.from({ length: 200 }, (_, i) => ({ id: 'folder-' + i, name: 'Folder ' + i }));
+  assert.equal(detectImportFileFormat(JSON.stringify({ encrypted: false, folders, items: [] })),
+    IMPORT_FILE_BITWARDEN_JSON);
+
+  const slots = Array.from({ length: 40 }, () => ({ type: 1, key: 'a'.repeat(64), salt: 'b'.repeat(64) }));
+  assert.equal(detectImportFileFormat(JSON.stringify({ version: 1, header: { slots, params: {} }, db: 'AAAA' })),
+    IMPORT_FILE_AEGIS);
+});
+
+await test('detectImportFileFormat 只看顶层字段，条目内容里的同名文字不影响判断', () => {
+  const aegis = JSON.parse(aegisPlain);
+  aegis.note = '"kdfParams" "encryptedData"';
+  assert.equal(detectImportFileFormat(JSON.stringify({ note: { kdfParams: 1, encryptedData: 'x' }, ...aegis })),
+    IMPORT_FILE_AEGIS);
+  assert.equal(detectImportFileFormat('{"schemaVersion":4,"services":['), IMPORT_FILE_UNKNOWN);
+  assert.equal(detectImportFileFormat('\ufeff' + twoFasPlain), IMPORT_FILE_2FAS);
+});
+
 // --- 2FAS 明文 ---
 await test('2FAS 明文 v4 预览：2 条可导入，Steam/HOTP 明确不支持', () => {
   const result = parseTwoFasPlain(twoFasPlain, '2FAS 备份');
@@ -272,6 +298,20 @@ await test('Ente 明文导出可去除历史 codeDisplay 参数与逗号分隔',
   const result = parseEntePlaintextExport(lines.join('\n'), 'Ente 文本导出');
   assert.equal(result.candidates.length, 2);
   assert.equal(result.candidates[0].parsed.secretBase32, 'JBSWY3DPEHPK3PXP');
+});
+
+await test('Ente 明文导出：名称里的逗号不截断后面的位数/周期/算法参数', () => {
+  const tail = 'secret=JBSWY3DPEHPK3PXP&issuer=Foo, Inc&digits=8&period=60&algorithm=SHA256';
+  const line = 'otpauth://totp/Foo, Inc:me?' + tail;
+  const single = parseEntePlaintextExport(line, 'Ente 文本导出');
+  assert.equal(single.candidates.length, 1);
+  const parsed = single.candidates[0].parsed;
+  assert.deepEqual([parsed.issuer, parsed.digits, parsed.period, parsed.algorithm], ['Foo, Inc', 8, 60, 'SHA256']);
+
+  // 同一行用逗号连接多条时仍能分开。
+  const joined = parseEntePlaintextExport(line + ', otpauth://totp/B:me?secret=GEZDGNBVGY3TQOJQ&issuer=B', 'Ente 文本导出');
+  assert.deepEqual(joined.candidates.map((item) => item.parsed.issuer), ['Foo, Inc', 'B']);
+  assert.equal(joined.candidates[0].parsed.digits, 8);
 });
 
 await test('Ente v1 加密备份可进入密码流程，不在预检查运行解密', () => {

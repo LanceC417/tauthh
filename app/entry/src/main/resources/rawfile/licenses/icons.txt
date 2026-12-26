@@ -1,0 +1,71 @@
+品牌图标来源与许可
+品牌名称与商标归各自所有者，图标只用于识别对应的服务。
+
+Arcticons [arcticons]
+Donnnno 与 Arcticons 贡献者
+许可：CC BY-SA 4.0（https://creativecommons.org/licenses/by-sa/4.0/）
+来源：https://github.com/Arcticons-Team/Arcticons
+用于：MetaMask、Fastmail、拼多多
+本应用调整了尺寸与配色，改动后的这几个图标同样按 CC BY-SA 4.0 提供。
+
+selfh.st/icons [selfhst]
+selfh.st
+许可：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）
+来源：https://github.com/selfhst/icons
+用于：Zoom
+本应用调整了尺寸与配色。
+
+Material Design Icons [mdi]
+Pictogrammers
+许可：Apache-2.0（https://www.apache.org/licenses/LICENSE-2.0）
+来源：https://github.com/Templarian/MaterialDesign
+用于：Microsoft Azure、AWS、Microsoft、Slack、LinkedIn、Yahoo
+本应用调整了尺寸与配色。
+
+Ant Design Icons [ant-design]
+Copyright (c) 2018-present Ant UED, https://xtech.antfin.com/
+许可：MIT，全文见文末
+来源：https://github.com/ant-design/ant-design-icons
+用于：语雀、钉钉
+
+Bootstrap Icons [bi]
+Copyright (c) 2019-2024 The Bootstrap Authors
+许可：MIT，全文见文末
+来源：https://github.com/twbs/icons
+用于：Xbox
+
+Devicon [devicon]
+Copyright (c) 2015 konpa
+许可：MIT，全文见文末
+来源：https://github.com/devicons/devicon
+用于：Canva
+
+theSVG [thesvg]
+Copyright (c) 2025 thesvg.org
+许可：MIT，全文见文末
+来源：https://github.com/glincker/thesvg
+用于：腾讯云、火山引擎、七牛云、Kraken、华为云
+
+Web3 Icons [token-branded]
+Copyright (c) 2024 0xa3k5
+许可：MIT，全文见文末
+来源：https://github.com/0xa3k5/web3icons
+用于：Coinbase、OKX
+
+CoreUI Brands [cib]
+creativeLabs Łukasz Holeczek
+许可：CC0 1.0
+来源：https://github.com/coreui/coreui-icons
+用于：Heroku、Nintendo
+
+Simple Icons [simple-icons]
+Simple Icons Collaborators
+许可：CC0 1.0
+来源：https://github.com/simple-icons/simple-icons
+用于：Amazon、OpenAI、V2EX
+其余未单独列出的品牌图标大多也来自 Simple Icons。
+
+MIT License
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

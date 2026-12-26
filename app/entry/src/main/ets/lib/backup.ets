@@ -1,5 +1,5 @@
 /**
- * 加密备份：PBKDF2-SHA256（30 万次）派生 64 字节密钥，
+ * 加密备份：PBKDF2-SHA256（60 万次）派生 64 字节密钥，
  * AES-256-CBC/PKCS7 加密 + HMAC-SHA256 认证（encrypt-then-MAC）。
  *
  * 文件格式（全部大端）：
@@ -16,7 +16,8 @@ const MAGIC_1: number = 0x48;
 const MAGIC_2: number = 0x42;
 const MAGIC_3: number = 0x4b;
 const FORMAT_VERSION: number = 1;
-const PBKDF2_ITERATIONS: number = 300000;
+// 实际次数写进文件头，恢复时按文件头读取：旧版 30 万次的备份仍可恢复，旧版应用也能读新备份。
+const PBKDF2_ITERATIONS: number = 600000;
 const SALT_LENGTH: number = 16;
 const IV_LENGTH: number = 16;
 const TAG_LENGTH: number = 32;

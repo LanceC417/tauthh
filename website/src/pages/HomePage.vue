@@ -77,7 +77,7 @@
     </section>
     <section id="availability" class="wrap section" aria-labelledby="availability-title">
       <div class="status">
-        <div><p class="eyebrow">获取应用</p><h2 id="availability-title">首版尚未上架</h2><p>首发候选 v0.5.7 已完成本轮验收，尚未在华为应用市场上架。这里暂不提供下载。</p></div>
+        <div><p class="eyebrow">获取应用</p><h2 id="availability-title">首版尚未上架</h2><p>首发候选 v0.5.7 正在进行上架审核前的整改与复验，尚未在华为应用市场上架。这里暂不提供下载。</p></div>
         <span class="badge"><span class="signal" aria-hidden="true"></span> 待上架</span>
       </div>
     </section>

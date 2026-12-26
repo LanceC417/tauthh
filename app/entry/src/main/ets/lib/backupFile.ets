@@ -3,9 +3,18 @@
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { readAllBytes, writeAllBytes } from './fileBytes';
+
+// 系统没有区分“取消”和“选择器故障”的错误码，界面统一按取消处理；只记错误码，便于真机排查。
+function logPickerEnd(err: BusinessError): void {
+  hilog.warn(0x0000, 'tauthh', 'backup picker ended with code %{public}d', err.code ?? -1);
+}
 
 /** 回退方案：弹系统“另存为”，把加密字节写成 .ahbk；默认目录不可用时使用。 */
-export async function saveBackupFile(context: common.UIAbilityContext, data: Uint8Array): Promise<string> {
+export async function saveBackupFile(context: common.UIAbilityContext, data: Uint8Array,
+  isCurrent: () => boolean = (): boolean => true): Promise<string> {
   if (canIUse('SystemCapability.FileManagement.UserFileService')) {
     try {
       const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
@@ -15,7 +24,8 @@ export async function saveBackupFile(context: common.UIAbilityContext, data: Uin
       let uris: Array<string>;
       try {
         uris = await documentPicker.save(options);
-      } catch (_) {
+      } catch (err) {
+        logPickerEnd(err as BusinessError);
         // 用户取消另存为时可能以异常返回：统一抛“已取消保存”，
         // 页面按取消处理（提示“已取消备份”），不得提示失败。
         throw new Error('已取消保存') as Error;
@@ -24,12 +34,8 @@ export async function saveBackupFile(context: common.UIAbilityContext, data: Uin
         throw new Error('已取消保存') as Error;
       }
       const uri: string = uris[0];
-      const file: fs.File = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-      try {
-        fs.writeSync(file.fd, data.buffer as ArrayBuffer);
-      } finally {
-        fs.closeSync(file);
-      }
+      if (!isCurrent()) throw new Error('备份会话已取消');
+      writeAllBytes(uri, data);
       return uri;
     } catch (err) {
       throw err as Error;
@@ -49,7 +55,8 @@ export async function pickBackupFile(context: common.UIAbilityContext): Promise<
       let uris: Array<string>;
       try {
         uris = await documentPicker.select(options);
-      } catch (_) {
+      } catch (err) {
+        logPickerEnd(err as BusinessError);
         // 用户取消时部分系统版本会以异常返回：按“未选择备份文件”处理，页面静默取消。
         throw new Error('未选择备份文件') as Error;
       }
@@ -65,9 +72,7 @@ export async function pickBackupFile(context: common.UIAbilityContext): Promise<
         if (stat.size < 64) {
           throw new Error('备份文件过小，可能已损坏');
         }
-        const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
-        fs.readSync(file.fd, buffer);
-        return new Uint8Array(buffer);
+        return readAllBytes(file.fd, stat.size);
       } finally {
         fs.closeSync(file);
       }

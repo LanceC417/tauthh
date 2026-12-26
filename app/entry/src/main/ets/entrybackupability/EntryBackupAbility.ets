@@ -12,13 +12,13 @@ const DOMAIN = 0x0000;
 export default class EntryBackupAbility extends BackupExtensionAbility {
   /** 系统触发备份：当前不导出任何数据。 */
   async onBackup() {
-    hilog.info(DOMAIN, 'testTag', 'onBackup ok');
+    hilog.info(DOMAIN, 'TauthH', 'onBackup ok');
     await Promise.resolve();
   }
 
   /** 系统触发恢复：当前不导入任何数据。 */
   async onRestore(bundleVersion: BundleVersion) {
-    hilog.info(DOMAIN, 'testTag', 'onRestore ok %{public}s', JSON.stringify(bundleVersion));
+    hilog.info(DOMAIN, 'TauthH', 'onRestore ok %{public}s', JSON.stringify(bundleVersion));
     await Promise.resolve();
   }
 }

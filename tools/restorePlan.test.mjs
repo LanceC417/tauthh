@@ -10,6 +10,7 @@ import {
   allocateRestoreId,
   generateAccountId,
 } from '../app/entry/src/main/ets/lib/totp.ts';
+import { createPage } from './pageCoordinator.mjs';
 
 // ---------------------------------------------------------------------------
 // 合成夹具
@@ -42,12 +43,12 @@ const SECRET_C = [9, 10, 11, 12];
 
 function assertPlanInvariants(plan) {
   assert.equal(
-    plan.newCount + plan.duplicateCount + plan.conflictCount,
+    plan.newCount + plan.duplicateCount + plan.conflictCount + plan.invalidCount,
     plan.items.length,
-    '计数恒等式 new+duplicate+conflict === items.length',
+    '计数恒等式 new+duplicate+conflict+invalid === items.length',
   );
   for (const item of plan.items) {
-    assert.ok(['new', 'duplicate', 'conflict'].includes(item.decision), 'decision 必须是三种之一');
+    assert.ok(['new', 'duplicate', 'conflict', 'invalid'].includes(item.decision), 'decision 必须是四种之一');
     assert.equal(typeof item.reason, 'string');
     assert.equal(typeof item.existingMatchId, 'string');
     assert.ok(item.source && item.source.record && item.source.secret instanceof Uint8Array);
@@ -212,7 +213,7 @@ test('批内优先级：凭据重复先于名称冲突判定', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. 无效/非 TOTP 条目：一律 duplicate（跳过语义），不会写入存储
+// 4. 无效/非 TOTP 条目：一律 invalid（始终跳过），不能算成“重复”
 // ---------------------------------------------------------------------------
 
 test('空/非法/非 TOTP 条目全部跳过并给出中文 reason', () => {
@@ -226,7 +227,8 @@ test('空/非法/非 TOTP 条目全部跳过并给出中文 reason', () => {
   const plan = planRestoreBackup(sources, [], true);
   assertPlanInvariants(plan);
   assert.equal(plan.newCount, 0);
-  assert.equal(plan.duplicateCount, 5);
+  assert.equal(plan.duplicateCount, 0, '无效条目不是重复账号');
+  assert.equal(plan.invalidCount, 5);
   assert.equal(plan.conflictCount, 0);
   assert.equal(plan.writableCount, 0, 'includeConflicts 也不得把非法条目计入可写');
 
@@ -236,9 +238,32 @@ test('空/非法/非 TOTP 条目全部跳过并给出中文 reason', () => {
   assert.match(plan.items[3].reason, /HOTP/);
   assert.match(plan.items[4].reason, /数据不完整|格式/);
   for (const item of plan.items) {
-    assert.equal(item.decision, 'duplicate');
+    assert.equal(item.decision, 'invalid');
     assert.equal(item.existingMatchId, '');
   }
+});
+
+test('备份内两条完全相同的同名冲突只写一条副本', () => {
+  const existing = makeAccount({ id: 'ex-1' }, SECRET_A);
+  const first = makeAccount({ id: 'src-1' }, SECRET_B);
+  const again = makeAccount({ id: 'src-2' }, SECRET_B);
+  const plan = planRestoreBackup([first, again], [existing], true);
+  assertPlanInvariants(plan);
+  assert.deepEqual(plan.items.map((item) => item.decision), ['conflict', 'duplicate']);
+  assert.equal(plan.items[1].existingMatchId, 'src-1');
+  assert.equal(plan.writableCount, 1);
+
+  // 冲突只存在于备份内部时同理。
+  const inBatch = planRestoreBackup([makeAccount({ id: 'src-0' }, SECRET_A), first, again], [], true);
+  assert.deepEqual(inBatch.items.map((item) => item.decision), ['new', 'conflict', 'duplicate']);
+});
+
+test('与被跳过的冲突条目凭据相同但名字不同：仍可恢复，不能跟着丢掉', () => {
+  const existing = makeAccount({ id: 'ex-1' }, SECRET_A);
+  const conflict = makeAccount({ id: 'src-1' }, SECRET_B);
+  const renamed = makeAccount({ id: 'src-2', issuer: 'Other' }, SECRET_B);
+  const plan = planRestoreBackup([conflict, renamed], [existing], false);
+  assert.deepEqual(plan.items.map((item) => item.decision), ['conflict', 'new']);
 });
 
 // ---------------------------------------------------------------------------
@@ -357,4 +382,40 @@ test('空备份计划与空 existing 均合法', () => {
   assert.equal(plan.newCount, 1);
   assert.equal(plan.writableCount, 1);
   assert.equal(plan.items[0].source, one);
+});
+
+// ---------------------------------------------------------------------------
+// 9. 设置页提示：无可恢复条目时说清楚原因
+// ---------------------------------------------------------------------------
+
+async function restoreStatus(sources, existing) {
+  let opened = 0;
+  const page = createPage('Settings', ['prepareRestoreConfirm', 'nothingToRestoreText'], {
+    planRestoreBackup, loadAllAccounts: async () => existing
+  }, {
+    appLockLocked: false, closing: false, passwordSessionToken: 0, statusText: '', pendingRestored: sources,
+    clearRestoreSession() {}, restoreDialog: { open: () => { opened++; } }
+  });
+  await page.prepareRestoreConfirm();
+  return { text: page.statusText, opened, invalid: page.restoreInvalidCount };
+}
+
+test('全是无效条目时不能说“都已存在”；确认框拿到无效数量', async () => {
+  const hotp = makeAccount({ id: 'h', type: 'hotp', counter: 1 }, SECRET_A);
+  const ok = makeAccount({ id: 'ok' }, SECRET_B);
+
+  const invalidOnly = await restoreStatus([hotp], []);
+  assert.equal(invalidOnly.opened, 0);
+  assert.doesNotMatch(invalidOnly.text, /已存在/);
+  assert.match(invalidOnly.text, /1 个.*无法恢复/);
+
+  const mixed = await restoreStatus([hotp, ok], [ok]);
+  assert.match(mixed.text, /1 个.*已存在.*1 个.*无法恢复/);
+
+  const duplicates = await restoreStatus([ok], [ok]);
+  assert.equal(duplicates.text, '备份中的账号都已存在，无需恢复。');
+
+  const partial = await restoreStatus([hotp, ok], []);
+  assert.equal(partial.opened, 1);
+  assert.equal(partial.invalid, 1);
 });

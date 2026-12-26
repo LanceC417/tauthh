@@ -24,11 +24,14 @@ import { LAUNCHER_SCAN_ACTIVE, LauncherScanRoute } from '../lib/launcherScan';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import {
   AccountRecord,
+  NewAccountCheck,
   OtpConfig,
   ParsedOtpAuth,
   StoredAccount,
   base32Decode,
   buildImportedAccount,
+  checkNewAccount,
+  distinctAccountName,
   generateAccountId,
   parseOtpAuthUriStrict,
   validateOtpConfig
@@ -37,7 +40,7 @@ import { addAccount, loadAllAccounts } from '../lib/storage';
 import { pickPhotoQr } from '../lib/photoQr';
 import { setWindowPrivacy } from '../lib/privacy';
 import { isScreenshotBlocked } from '../lib/settings';
-import { showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
+import { showPopupAlert, showPopupToast, titleBarMaterial } from '../lib/popupMaterial';
 import { AppLockGate } from '../lib/appLockGate';
 import { AppLockCover } from '../components/AppLockCover';
 /* #endregion */
@@ -66,6 +69,7 @@ struct AddAccount {
   // 全局应用锁：锁定时先遮蔽；桌面快捷扫码的自动扫码必须等解锁后再触发。
   @StorageProp('appLockLocked') @Watch('onGlobalLockChanged') appLockLocked: boolean = true;
   private lockCleanupId: number = -1;
+  private lockRevision: number = 0;
   // 页面内容所在的 NavDestination 由本地路由栈承载：官方返回键才有确定性的拦截点（onBackPressed）。
   private pathStack: NavPathStack = new NavPathStack();
   private destinationPushed: boolean = false;
@@ -128,6 +132,7 @@ struct AddAccount {
   // 全局锁生效 / 后台清理：先遮蔽，再清掉手动输入的密钥等敏感输入。
   // 不主动关闭页面；桌面快捷扫码等解锁后再自动继续，取消/失败都不会绕过锁。
   private handleLockedCleanup(): void {
+    this.lockRevision++;
     this.secretText = '';
     this.errorText = '';
   }
@@ -244,23 +249,91 @@ struct AddAccount {
     return stored.record;
   }
 
-  // 简单去重：issuer + account 完全相同视为已存在；读取失败时按“不存在”继续。
-  private async existsAccount(issuer: string, account: string): Promise<boolean> {
+  // 新增账号统一入口（扫码 / 手动）：先与本机账号比对，读不到现有账号时不写入，避免重复。
+  private async saveNew(stored: StoredAccount): Promise<void> {
+    const revision: number = this.lockRevision;
+    let existing: StoredAccount[];
     try {
-      const accounts: StoredAccount[] = await loadAllAccounts();
-      for (let i = 0; i < accounts.length; i++) {
-        if (accounts[i].record.issuer === issuer && accounts[i].record.account === account) {
-          return true;
+      existing = await loadAllAccounts();
+    } catch (err) {
+      this.errorText = '无法读取现有账号，尚未添加，请重试';
+      return;
+    }
+    if (this.closing) {
+      return;
+    }
+    if (this.appLockLocked || revision !== this.lockRevision) {
+      this.errorText = '应用已锁定，尚未添加，请解锁后重试';
+      return;
+    }
+    const check: NewAccountCheck = checkNewAccount(existing, stored);
+    if (check === 'exists') {
+      this.errorText = '该账号已存在';
+      return;
+    }
+    if (check === 'conflict') {
+      this.confirmAddCopy(stored, distinctAccountName(existing, stored.record.issuer, stored.record.account));
+      return;
+    }
+    await this.persistNew(stored);
+  }
+
+  // 同名但密钥不同（常见于网站重置两步验证）：由用户确认后另存一份，绝不覆盖旧密钥。
+  private confirmAddCopy(stored: StoredAccount, copyName: string): void {
+    const record: AccountRecord = stored.record;
+    const revision: number = this.lockRevision;
+    showPopupAlert(this.getUIContext(), {
+      title: '存在同名账号',
+      message: '已有同名账号，但密钥或参数不同，常见于网站重新设置了两步验证。'
+        + '继续会另存一份带新标记的账号，原账号不会被覆盖。请确认新验证码可用后，再删除旧的。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '另存',
+        action: () => {
+          if (this.appLockLocked || this.lockRevision !== revision) return;
+          record.account = copyName;
+          this.addCopy(stored);
         }
       }
-    } catch (err) {
-      return false;
+    });
+  }
+
+  private async addCopy(stored: StoredAccount): Promise<void> {
+    if (this.busy || this.closing || this.appLockLocked) {
+      return;
     }
-    return false;
+    this.busy = true;
+    this.errorText = '';
+    await this.persistNew(stored);
+    this.busy = false;
+  }
+
+  private async persistNew(stored: StoredAccount): Promise<void> {
+    if (this.appLockLocked || this.closing) return;
+    const revision: number = this.lockRevision;
+    try {
+      await addAccount(stored);
+    } catch (err) {
+      this.errorText = '保存失败，请重试';
+      return;
+    }
+    if (this.appLockLocked || this.closing || revision !== this.lockRevision) return;
+    const record: AccountRecord = stored.record;
+    showPopupToast(this.getUIContext(), '已添加 ' + (record.issuer.length > 0 ? record.issuer : record.account));
+    this.closePage();
   }
 
   // 处理扫码结果：Google 迁移二维码转交导入页；普通 otpauth 严格解析并保留协议参数。
+  // 扫码期间上过锁（例如熄屏）且尚未解锁：不解析、不写入。
   private async handleScanValue(value: string): Promise<void> {
+    if (this.appLockLocked) {
+      this.errorText = '应用已锁定，请解锁后重新扫描';
+      return;
+    }
     const text: string = value.trim();
     if (text.indexOf('otpauth-migration://') === 0) {
       this.errorText = '';
@@ -289,19 +362,12 @@ struct AddAccount {
       this.errorText = '暂不支持 HOTP 类型验证码';
       return;
     }
-    if (await this.existsAccount(parsed.issuer, parsed.account)) {
-      this.errorText = '该账号已存在';
-      return;
-    }
     const record: AccountRecord = this.buildRecordFromParsed(parsed);
     const stored: StoredAccount = {
       record: record,
       secret: parsed.secret
     };
-    await addAccount(stored);
-    const name: string = parsed.issuer.length > 0 ? parsed.issuer : parsed.account;
-    showPopupToast(this.getUIContext(), '已添加 ' + name);
-    this.closePage();
+    await this.saveNew(stored);
   }
 
   // 扫码入口：运行时申请相机权限，再调用系统扫一扫；用户取消不报错。
@@ -311,6 +377,7 @@ struct AddAccount {
     }
     this.busy = true;
     this.errorText = '';
+    const revision: number = this.lockRevision;
     const flowToken: number = this.beginSystemFlow('添加账号扫码');
     try {
       if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
@@ -321,14 +388,14 @@ struct AddAccount {
           this.errorText = '未授予相机权限，无法扫码';
           return;
         }
-        if (this.closing) {
+        if (this.closing || this.appLockLocked || revision !== this.lockRevision) {
           return;
         }
         const options: scanBarcode.ScanOptions = {
           scanTypes: [scanCore.ScanType.ALL]
         };
         const scanResult: scanBarcode.ScanResult = await scanBarcode.startScanForResult(context, options);
-        if (!this.closing) {
+        if (!this.closing && revision === this.lockRevision && !this.appLockLocked) {
           await this.handleScanValue(scanResult.originalValue);
         }
       } else {
@@ -357,10 +424,11 @@ struct AddAccount {
     this.busy = true;
     this.choosingPhoto = true;
     this.errorText = '';
+    const revision: number = this.lockRevision;
     const flowToken: number = this.beginSystemFlow('从相册识别二维码');
     try {
       const value: string | null = await pickPhotoQr(false);
-      if (value !== null && !this.closing) {
+      if (value !== null && !this.closing && revision === this.lockRevision && !this.appLockLocked) {
         await this.handleScanValue(value);
       }
     } catch (err) {
@@ -418,18 +486,12 @@ struct AddAccount {
         period: 30
       };
       validateOtpConfig(config);
-      if (await this.existsAccount(issuer, account)) {
-        this.errorText = '该账号已存在';
-        return;
-      }
       const record: AccountRecord = this.buildRecord(issuer, account);
       const stored: StoredAccount = {
         record: record,
         secret: secret
       };
-      await addAccount(stored);
-      showPopupToast(this.getUIContext(), '已添加');
-      this.closePage();
+      await this.saveNew(stored);
     } catch (err) {
       this.errorText = '保存失败，请检查密钥是否正确';
     } finally {

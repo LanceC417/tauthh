@@ -157,7 +157,7 @@ struct ImportPasswordDialog {
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
-      Text('这个备份用密码加密。密码只在本机解密，不会保存或上传。')
+      Text('请输入导出备份时设置的密码，不是账号登录密码。密码只在本机解密，不会保存或上传。')
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
         .textAlign(TextAlign.Center)
@@ -235,7 +235,6 @@ struct Import {
   @State panel: string = 'sources';
   @State busy: boolean = false;
   @State errorText: string = '';
-  @State statusText: string = '';
   @State sourceText: string = '';
   @State plan: ImportPlan | null = null;
   @State previewSource: string = '';
@@ -438,7 +437,10 @@ struct Import {
 
   // 全局锁生效 / 后台清理：先遮蔽（AppLockCover），再清掉所有敏感待处理数据与弹窗。
   // 不主动跳转；未完成的异步操作由 sessionToken 作废结果。
+  // 上锁时门控和 @Watch 会各调用一次，因此已写好的锁定提示不能被第二次调用清掉。
   private handleLockedCleanup(): void {
+    const interrupted: boolean = this.busy || this.plan !== null || this.googleState !== null ||
+      this.pendingEncryptedText.length > 0 || this.sourceText.length > 0;
     this.sessionToken = this.sessionToken + 1;
     this.wipePasswordSession();
     try {
@@ -456,8 +458,11 @@ struct Import {
     this.refreshGoogleProgress();
     this.importResultText = '';
     this.importFailures = [];
-    this.errorText = '';
-    this.statusText = '';
+    if (interrupted) {
+      this.errorText = '应用已锁定，未完成的导入已清除，请重新选择来源。';
+    } else if (this.errorText.indexOf('应用已锁定') !== 0) {
+      this.errorText = '';
+    }
     this.panel = 'sources';
   }
 
@@ -479,7 +484,6 @@ struct Import {
     this.importResultText = '';
     this.importFailures = [];
     this.errorText = '';
-    this.statusText = '';
     this.sourceText = '';
   }
 
@@ -495,7 +499,6 @@ struct Import {
     }
     this.busy = true;
     this.errorText = '';
-    this.statusText = '';
     try {
       const format: string = detectImportFileFormat(trimmed);
       if (format === IMPORT_FILE_ENTE_ENCRYPTED) {
@@ -511,7 +514,6 @@ struct Import {
         this.pendingEncryptedText = trimmed;
         this.pendingEncryptedKind = 'ente';
         this.passwordInput = '';
-        this.statusText = '请输入导出这份 Ente 备份时设置的密码，不是 Ente 登录密码。';
         this.passwordDialog.open();
         return;
       }
@@ -521,7 +523,6 @@ struct Import {
           this.pendingEncryptedText = trimmed;
           this.pendingEncryptedKind = '2fas';
           this.passwordInput = '';
-          this.statusText = '这个 2FAS 备份用密码加密，请输入备份密码。';
           this.passwordDialog.open();
           return;
         }
@@ -535,7 +536,6 @@ struct Import {
           this.pendingEncryptedText = trimmed;
           this.pendingEncryptedKind = 'aegis';
           this.passwordInput = '';
-          this.statusText = '这个 Aegis 备份用密码加密，请输入备份密码。';
           this.passwordDialog.open();
           return;
         }
@@ -595,7 +595,6 @@ struct Import {
     this.previewNote = '';
     this.panel = 'preview';
     this.errorText = '';
-    this.statusText = '';
     return true;
   }
 
@@ -705,18 +704,22 @@ struct Import {
     }
     this.busy = true;
     this.errorText = '';
+    const session: number = this.sessionToken;
     const flowToken: number = this.beginSystemFlow('选择导入文件');
     try {
       const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const picked = await pickImportFile(context);
-      if (picked === null) {
+      // 选文件期间上过锁或离开页面：丢弃结果，提示已由 handleLockedCleanup 写好。
+      if (picked === null || session !== this.sessionToken || this.closing) {
         return;
       }
       // Picker finished. Hand off the busy flag to ingestText, which owns the parsing phase.
       this.busy = false;
       await this.ingestText(picked.text, picked.name);
     } catch (err) {
-      this.errorText = (err as Error).message;
+      if (session === this.sessionToken) {
+        this.errorText = (err as Error).message;
+      }
     } finally {
       this.endSystemFlow(flowToken);
       this.busy = false;
@@ -734,6 +737,7 @@ struct Import {
     }
     this.busy = true;
     this.errorText = '';
+    const session: number = this.sessionToken;
     const flowToken: number = this.beginSystemFlow('扫描迁移二维码');
     try {
       if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
@@ -751,7 +755,7 @@ struct Import {
           scanTypes: [scanCore.ScanType.ALL]
         };
         const scanResult: scanBarcode.ScanResult = await scanBarcode.startScanForResult(context, options);
-        if (this.closing) {
+        if (this.closing || session !== this.sessionToken) {
           return;
         }
         this.acceptGooglePage(scanResult.originalValue);
@@ -760,7 +764,7 @@ struct Import {
       }
     } catch (err) {
       const error: BusinessError = err as BusinessError;
-      if (error.code !== NATIVE_SCAN_CANCELED && !this.closing) {
+      if (error.code !== NATIVE_SCAN_CANCELED && !this.closing && session === this.sessionToken) {
         const message: string = (err as Error).message;
         this.errorText = message.length > 0 && message.indexOf('批次') >= 0 ? message : '扫码失败，请重试';
       }
@@ -793,14 +797,15 @@ struct Import {
     this.busy = true;
     this.googleChoosingPhoto = true;
     this.errorText = '';
+    const session: number = this.sessionToken;
     const flowToken: number = this.beginSystemFlow('从相册识别二维码');
     try {
       const value: string | null = await pickPhotoQr(true);
-      if (value !== null && !this.closing && this.panel === 'google') {
+      if (value !== null && !this.closing && session === this.sessionToken && this.panel === 'google') {
         this.acceptGooglePage(value);
       }
     } catch (err) {
-      if (!this.closing) {
+      if (!this.closing && session === this.sessionToken) {
         this.errorText = (err as Error).message;
       }
     } finally {
@@ -835,6 +840,9 @@ struct Import {
     text = text + '，共 ' + String(state.accounts.length) + ' 个账号';
     if (state.duplicateAccounts > 0) {
       text = text + '（批次内完全重复 ' + String(state.duplicateAccounts) + ' 个已合并）';
+    }
+    if (state.skippedAccounts.length > 0) {
+      text = text + '，另有 ' + String(state.skippedAccounts.length) + ' 个不支持导入';
     }
     this.googleProgress = text;
   }
@@ -872,7 +880,7 @@ struct Import {
         };
         candidates.push(candidate);
       }
-      const result: ImportSourceResult = { candidates: candidates, skipped: [] };
+      const result: ImportSourceResult = { candidates: candidates, skipped: state.skippedAccounts };
       await this.applySourceResult(result, 'Google Authenticator 迁移二维码');
       if (!state.complete) {
         let note: string = '注意：这一批二维码还没有扫齐';
@@ -908,7 +916,7 @@ struct Import {
         throw new Error('无法读取现有账号，不能检查重复或冲突。请重试，尚未写入任何账号。');
       }
       // 读库期间用户取消/锁定/离开：直接放弃，不写任何账号。
-      if (token !== this.sessionToken || this.closing) {
+      if (token !== this.sessionToken || this.closing || this.appLockLocked) {
         return;
       }
       const candidates: ImportCandidate[] = [];
@@ -928,6 +936,10 @@ struct Import {
         if (item.status !== IMPORT_STATUS_IMPORTABLE) {
           continue;
         }
+        // 多条写入期间上锁或离开：立即停止后续写入。
+        if (token !== this.sessionToken || this.closing || this.appLockLocked) {
+          break;
+        }
         try {
           const stored: StoredAccount =
             buildImportedAccount(item.parsed, generateAccountId(now + i, Math.random()), now + i, now + i);
@@ -936,6 +948,11 @@ struct Import {
         } catch (err) {
           failures.push(importedName(item.parsed) + '：' + (err as Error).message);
         }
+      }
+      if (token !== this.sessionToken || this.closing || this.appLockLocked) {
+        this.errorText = '应用已锁定，导入已中断：已写入 ' + String(okCount) + ' 个账号。' +
+          (okCount < fresh.importableCount ? '重新导入同一来源即可补齐，已写入的会自动跳过。' : '');
+        return;
       }
       this.plan = fresh;
       const skippedCount: number = fresh.duplicateCount + fresh.conflictCount;
@@ -959,7 +976,9 @@ struct Import {
         showPopupToast(this.getUIContext(), '导入失败，请查看失败原因');
       }
     } catch (err) {
-      this.errorText = '导入失败：' + (err as Error).message;
+      if (token === this.sessionToken) {
+        this.errorText = '导入失败：' + (err as Error).message;
+      }
     } finally {
       this.busy = false;
     }

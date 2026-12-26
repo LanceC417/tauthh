@@ -52,13 +52,13 @@ export default class EntryAbility extends UIAbility {
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'setColorMode failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'setColorMode failed: %{public}s', JSON.stringify(error));
     }
     // 应用主动 setColorMode 时不保证有配置回调；设置页成功后显式同步当前窗口图标。
     try {
       this.context.eventHub.on(THEME_MODE_CHANGED_EVENT, this.onThemeModeChanged);
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'subscribe theme event failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'subscribe theme event failed: %{public}s', JSON.stringify(error));
     }
     // 进入页面前先给安全区默认值，避免首帧跳动
     AppStorage.setOrCreate('safeTop', 0);
@@ -77,11 +77,11 @@ export default class EntryAbility extends UIAbility {
     this.privacyAccepted = hasAcceptedPrivacy(this.context);
     this.context.eventHub.on(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted);
     AppLockGate.get().install(this.context).catch((error: BusinessError) => {
-      hilog.warn(DOMAIN, 'testTag', 'install app lock failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'install app lock failed: %{public}s', JSON.stringify(error));
     });
     this.watchScreenLock();
     this.receiveLauncherWant(want);
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+    hilog.info(DOMAIN, 'TauthH', '%{public}s', 'Ability onCreate');
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -112,7 +112,7 @@ export default class EntryAbility extends UIAbility {
       }
     } catch (error) {
       AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
-      hilog.warn(DOMAIN, 'testTag', 'Unable to dispatch launcher scan');
+      hilog.warn(DOMAIN, 'TauthH', 'Unable to dispatch launcher scan');
     }
   }
 
@@ -150,11 +150,14 @@ export default class EntryAbility extends UIAbility {
           // 普通应用没有可用的新锁屏查询接口；保留旧接口与原来的代际检查，避免误判为已解锁。
           screenLock.isScreenLocked().then((locked: boolean): void => {
             if (!locked && generation === this.screenEventGeneration && !this.destroyed) this.finishScreenUnlock();
-          }).catch((): void => {});
+          }).catch((): void => {
+            // 查不到状态时不能一直停在遮蔽页；上面已按安全边界上锁，这里只是重新请求验证。
+            if (generation === this.screenEventGeneration && !this.destroyed) this.finishScreenUnlock();
+          });
         }
       });
     }).catch((error: BusinessError): void => {
-      hilog.warn(DOMAIN, 'testTag', 'subscribe screen events failed: %{public}d', error.code);
+      hilog.warn(DOMAIN, 'TauthH', 'subscribe screen events failed: %{public}d', error.code);
     });
   }
 
@@ -178,20 +181,20 @@ export default class EntryAbility extends UIAbility {
       this.context.eventHub.off(PRIVACY_ACCEPTED_EVENT, this.onPrivacyAccepted);
       this.context.eventHub.off(THEME_MODE_CHANGED_EVENT, this.onThemeModeChanged);
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'unsubscribe theme event failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'unsubscribe theme event failed: %{public}s', JSON.stringify(error));
     }
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
+    hilog.info(DOMAIN, 'TauthH', '%{public}s', 'Ability onDestroy');
   }
 
   /** 窗口创建：先配置全屏/系统栏/安全区，再加载首页。 */
   onWindowStageCreate(windowStage: window.WindowStage): void {
     this.startupWindow.begin(windowStage);
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
+    hilog.info(DOMAIN, 'TauthH', '%{public}s', 'Ability onWindowStageCreate');
     this.stage = windowStage;
     try {
       windowStage.on('windowStageEvent', this.onStageEvent);
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'window stage event subscription failed');
+      hilog.warn(DOMAIN, 'TauthH', 'window stage event subscription failed');
     }
 
     let mainWindow: window.Window | null = null;
@@ -200,13 +203,13 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow = mainWindow;
       this.enterFullScreen(mainWindow);
     } catch (error) {
-      hilog.error(DOMAIN, 'testTag', 'getMainWindowSync failed: %{public}s', JSON.stringify(error));
+      hilog.error(DOMAIN, 'TauthH', 'getMainWindowSync failed: %{public}s', JSON.stringify(error));
     }
 
     windowStage.loadContent(this.privacyAccepted ? 'pages/Index' : 'pages/PrivacyConsent', (err) => {
       this.startupWindow.contentLoaded(windowStage, !err.code);
       if (err.code) {
-        hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
+        hilog.error(DOMAIN, 'TauthH', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
         return;
       }
       if (mainWindow !== null) {
@@ -217,7 +220,7 @@ export default class EntryAbility extends UIAbility {
       this.contentReady = true;
       this.updateWindowReady();
       this.returnToHomeForScan();
-      hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
+      hilog.info(DOMAIN, 'TauthH', 'Succeeded in loading the content.');
     });
   }
 
@@ -241,10 +244,10 @@ export default class EntryAbility extends UIAbility {
       if (deviceInfo.deviceType !== 'wearable' || deviceInfo.sdkApiVersion >= 23) {
         try {
           win.setWindowLayoutFullScreen(true).catch((error: BusinessError) => {
-            hilog.warn(DOMAIN, 'testTag', 'setWindowLayoutFullScreen failed: %{public}s', JSON.stringify(error));
+            hilog.warn(DOMAIN, 'TauthH', 'setWindowLayoutFullScreen failed: %{public}s', JSON.stringify(error));
           });
         } catch (error) {
-          hilog.warn(DOMAIN, 'testTag', 'setWindowLayoutFullScreen unavailable: %{public}s',
+          hilog.warn(DOMAIN, 'TauthH', 'setWindowLayoutFullScreen unavailable: %{public}s',
             JSON.stringify(error));
         }
       }
@@ -256,7 +259,7 @@ export default class EntryAbility extends UIAbility {
         this.readInsets(win);
       });
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'avoidAreaChange failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'avoidAreaChange failed: %{public}s', JSON.stringify(error));
     }
     try {
       const bounds = win.getWindowProperties().windowRect;
@@ -267,7 +270,7 @@ export default class EntryAbility extends UIAbility {
         AppStorage.setOrCreate('appWindowWidthPx', size.width);
       });
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'windowSizeChange failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'windowSizeChange failed: %{public}s', JSON.stringify(error));
     }
   }
 
@@ -284,14 +287,14 @@ export default class EntryAbility extends UIAbility {
         this.context.getApplicationContext().setColorMode(colorMode);
         this.requestedColorMode = colorMode;
       } catch (error) {
-        hilog.warn(DOMAIN, 'testTag', 'apply color mode failed: %{public}s', JSON.stringify(error));
+        hilog.warn(DOMAIN, 'TauthH', 'apply color mode failed: %{public}s', JSON.stringify(error));
       }
       // 主题变了，系统栏图标颜色要跟着重算，保证在新的页面底色上可读。
       if (this.mainWindow !== null) {
         this.applySystemBarStyle(this.mainWindow);
       }
     }).catch((error: BusinessError) => {
-      hilog.warn(DOMAIN, 'testTag', 'read theme mode failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'read theme mode failed: %{public}s', JSON.stringify(error));
     });
   }
 
@@ -308,7 +311,7 @@ export default class EntryAbility extends UIAbility {
         .getConfigurationSync().colorMode;
       return mode === resourceManager.ColorMode.DARK;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'read system color mode failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'read system color mode failed: %{public}s', JSON.stringify(error));
       return this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     }
   }
@@ -329,10 +332,10 @@ export default class EntryAbility extends UIAbility {
             navigationBarColor: '#00000000',
             navigationBarContentColor: contentColor
           }).catch((error: BusinessError) => {
-            hilog.error(DOMAIN, 'testTag', 'setWindowSystemBarProperties failed: %{public}s', JSON.stringify(error));
+            hilog.error(DOMAIN, 'TauthH', 'setWindowSystemBarProperties failed: %{public}s', JSON.stringify(error));
           });
         } catch (error) {
-          hilog.warn(DOMAIN, 'testTag', 'setWindowSystemBarProperties unavailable: %{public}s',
+          hilog.warn(DOMAIN, 'TauthH', 'setWindowSystemBarProperties unavailable: %{public}s',
             JSON.stringify(error));
         }
       }
@@ -354,7 +357,7 @@ export default class EntryAbility extends UIAbility {
       const d: display.Display = display.getDefaultDisplaySync();
       density = d.densityPixels > 0 ? d.densityPixels : 1;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'getDefaultDisplaySync failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'getDefaultDisplaySync failed: %{public}s', JSON.stringify(error));
     }
 
     let topPx: number = 0;
@@ -371,7 +374,7 @@ export default class EntryAbility extends UIAbility {
       rightPx = Math.max(rightPx, system.rightRect.width);
       observed = true;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'system inset failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'system inset failed: %{public}s', JSON.stringify(error));
     }
 
     try {
@@ -382,7 +385,7 @@ export default class EntryAbility extends UIAbility {
       rightPx = Math.max(rightPx, cutout.rightRect.width);
       observed = true;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'cutout inset failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'cutout inset failed: %{public}s', JSON.stringify(error));
     }
 
     try {
@@ -393,7 +396,7 @@ export default class EntryAbility extends UIAbility {
       rightPx = Math.max(rightPx, indicator.rightRect.width);
       observed = true;
     } catch (error) {
-      hilog.warn(DOMAIN, 'testTag', 'navigation indicator inset failed: %{public}s', JSON.stringify(error));
+      hilog.warn(DOMAIN, 'TauthH', 'navigation indicator inset failed: %{public}s', JSON.stringify(error));
     }
 
     if (!observed) {
@@ -409,7 +412,7 @@ export default class EntryAbility extends UIAbility {
     this.startupWindow.dispose();
     try { this.stage?.off('windowStageEvent', this.onStageEvent); } catch (_) {}
     this.stage = null;
-    AppLockGate.get().onWindowUnavailable();
+    AppLockGate.get().onSecurityBoundary();
     this.contentReady = false;
     this.updateWindowReady();
     AppStorage.setOrCreate(LAUNCHER_SCAN_ACTIVE, false);
@@ -418,7 +421,7 @@ export default class EntryAbility extends UIAbility {
     this.mainWindow = null;
     AppStorage.setOrCreate('appWindowHeightPx', 0);
     AppStorage.setOrCreate('appWindowWidthPx', 0);
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
+    hilog.info(DOMAIN, 'TauthH', '%{public}s', 'Ability onWindowStageDestroy');
   }
 
   onForeground(): void {
@@ -430,7 +433,7 @@ export default class EntryAbility extends UIAbility {
     if (this.mainWindow !== null) {
       this.applySystemBarStyle(this.mainWindow);
     }
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+    hilog.info(DOMAIN, 'TauthH', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
@@ -441,6 +444,6 @@ export default class EntryAbility extends UIAbility {
     if (AppStorage.get<boolean>(LAUNCHER_SCAN_ACTIVE) !== true) {
       AppStorage.setOrCreate(LAUNCHER_SCAN_REQUEST, false);
     }
-    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    hilog.info(DOMAIN, 'TauthH', '%{public}s', 'Ability onBackground');
   }
 }

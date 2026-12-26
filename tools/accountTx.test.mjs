@@ -3,8 +3,11 @@
 // 断言底线：无论断在哪里，恢复后原始 id 一定存在，值为完整旧值或完整新值，绝不出现账号彻底丢失。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   UPDATE_ALIAS_PREFIX,
+  AccountOperationQueue,
+  deleteAccountTx,
   isUpdateAlias,
   makeUpdateAlias,
   recoverUpdateTx,
@@ -110,6 +113,10 @@ function makeRecord(overrides = {}) {
     createdAt: 1700000000000,
     ...overrides
   };
+}
+
+function makeStored(secret) {
+  return { record: makeRecord(), secret: new Uint8Array(secret) };
 }
 
 function makeUpdatedValue() {
@@ -352,4 +359,95 @@ test('恢复流程：listTemp/listAliases 读取失败也不抛，返回 failed 
   };
   const summary = await recoverUpdateTx(store);
   assert.deepEqual(summary, { recovered: 0, failed: 1 });
+});
+
+test('删除账号：残留的临时副本一并清除，之后恢复流程不会让账号复活', async () => {
+  const backend = createBackend();
+  const store = createStore(backend);
+  await store.add('a1', makeStored(OLD_SECRET));
+  await store.add(makeUpdateAlias('a1', 'n1'), makeStored(OLD_SECRET));
+  await store.add(makeUpdateAlias('a1', 'n2'), makeStored(NEW_SECRET));
+  await deleteAccountTx(store, 'a1');
+  assert.deepEqual([...backend.entries.keys()], []);
+  await recoverUpdateTx(createStore(backend));
+  assert.deepEqual([...backend.entries.keys()], []);
+});
+
+test('删除账号：只清自己的副本，不误伤 id 前缀相同的其他账号', async () => {
+  const backend = createBackend();
+  const store = createStore(backend);
+  const others = ['a10', makeUpdateAlias('a10', 'n1'), makeUpdateAlias('a1~x', 'n1')];
+  for (const alias of ['a1', ...others]) {
+    await store.add(alias, makeStored(OLD_SECRET));
+  }
+  await deleteAccountTx(store, 'a1');
+  assert.deepEqual([...backend.entries.keys()].sort(), [...others].sort());
+});
+
+test('删除账号：副本清不掉就报错并保留正式账号，不能让用户以为已删除', async () => {
+  const backend = createBackend();
+  const store = createStore(backend);
+  await store.add('a1', makeStored(OLD_SECRET));
+  await store.add(makeUpdateAlias('a1', 'n1'), makeStored(OLD_SECRET));
+  store.failRemove = (alias) => isUpdateAlias(alias);
+  await assert.rejects(deleteAccountTx(store, 'a1'));
+  assert.ok(backend.entries.has('a1'));
+});
+
+test('恢复流程：同一账号有多个副本且正式条目缺失时，取最新一次的值', async () => {
+  const backend = createBackend();
+  const store = createStore(backend);
+  // nonce 以 base36 毫秒时间戳开头，字典序即时间序。
+  await store.add(makeUpdateAlias('a1', (1700000000000).toString(36) + '-z-1'), makeStored(OLD_SECRET));
+  await store.add(makeUpdateAlias('a1', (1700000005000).toString(36) + '-a-2'), makeStored(NEW_SECRET));
+  const summary = await recoverUpdateTx(store);
+  assert.deepEqual([...backend.entries.keys()], ['a1']);
+  assert.deepEqual([...backend.entries.get('a1').secret], [...NEW_SECRET]);
+  assert.equal(summary.failed, 0);
+});
+
+test('恢复流程：最新副本写回失败时不退回旧副本，留待下次重试', async () => {
+  const backend = createBackend();
+  const store = createStore(backend);
+  const older = makeUpdateAlias('a1', (1700000000000).toString(36) + '-z-1');
+  const newer = makeUpdateAlias('a1', (1700000005000).toString(36) + '-a-2');
+  await store.add(older, makeStored(OLD_SECRET));
+  await store.add(newer, makeStored(NEW_SECRET));
+  const base = store.addCount;
+  store.failAdd = (alias, index) => alias === 'a1' && index === base + 1;
+  const first = await recoverUpdateTx(store);
+  assert.ok(first.failed > 0);
+  assert.equal(backend.entries.has('a1'), false);
+  assert.ok(backend.entries.has(newer));
+  await recoverUpdateTx(createStore(backend));
+  assert.deepEqual([...backend.entries.keys()], ['a1']);
+  assert.deepEqual([...backend.entries.get('a1').secret], [...NEW_SECRET]);
+});
+
+test('存储层的删除走事务清理，并先等中断更新恢复完成', () => {
+  const storage = readFileSync(new URL('../app/entry/src/main/ets/lib/storage.ets', import.meta.url), 'utf8');
+  const body = storage.slice(storage.indexOf('export async function deleteAccount('));
+  const method = body.slice(0, body.indexOf('\n}'));
+  assert.match(method, /await ensureUpdateRecovery\(\);[\s\S]*await deleteAccountTx/);
+});
+
+
+test('串行事务：更新未完成时删除不得插入旧 alias 清理；失败不能卡死后续操作', async () => {
+  const queue = new AccountOperationQueue();
+  const order = [];
+  let release;
+  const updating = queue.run(async () => {
+    order.push('update:start');
+    await new Promise(resolve => { release = resolve; });
+    order.push('update:end');
+    throw new Error('simulated partial update');
+  });
+  const deleting = queue.run(async () => { order.push('delete'); });
+  const reading = queue.run(async () => { order.push('read'); });
+  await Promise.resolve();
+  assert.deepEqual(order, ['update:start']);
+  release();
+  await assert.rejects(updating);
+  await Promise.all([deleting, reading]);
+  assert.deepEqual(order, ['update:start', 'update:end', 'delete', 'read']);
 });

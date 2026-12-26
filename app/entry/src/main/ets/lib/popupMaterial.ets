@@ -17,6 +17,7 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { display, PromptAction, UIContext, promptAction, uiMaterial } from '@kit.ArkUI';
+import { AppLockGate } from './appLockGate';
 
 const MATERIAL_API_VERSION: number = 26;
 const MATERIAL_LOG_DOMAIN: number = 0x0;
@@ -189,7 +190,34 @@ export function dialogWidth(): Dimension {
   return '88%';
 }
 
+function unlockedGeneration(): number {
+  try {
+    return AppLockGate.get().unlockedGeneration();
+  } catch (err) {
+    return -1;
+  }
+}
+
+/**
+ * 系统确认框：primaryButton 固定是取消，secondaryButton 固定是确认。
+ * 系统弹窗不会随应用锁关闭，锁定后仍盖在遮罩上可点，所以锁定时点确认一律按取消处理。
+ */
 export function showPopupAlert(context: UIContext, options: AlertDialogParamWithButtons): void {
+  const generation: number = unlockedGeneration();
+  const cancel: VoidCallback = options.primaryButton.action;
+  const confirm: VoidCallback = options.secondaryButton.action;
+  if (generation < 0) {
+    cancel();
+    return;
+  }
+  options.secondaryButton.action = (): void => {
+    if (unlockedGeneration() !== generation) {
+      cancel();
+      showPopupToast(context, '应用已锁定或会话已变更，请重新操作');
+      return;
+    }
+    confirm();
+  };
   // 原生同排文字动作；保留调用方的危险色、禁用状态和回调。
   if (options.primaryButton !== undefined) {
     options.primaryButton.style = DialogButtonStyle.DEFAULT;

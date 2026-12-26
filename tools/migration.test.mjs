@@ -314,6 +314,33 @@ await test('Google 批次里的 HOTP 在计划中标记不支持', () => {
   assert.equal(plan.unsupportedCount, 1);
 });
 
+await test('一页里有不支持的账号：其余账号照常导入，不支持的单独列出', () => {
+  const state = createGoogleBatchState(googlePage({ accounts: [
+    { secret: 'JBSWY3DPEHPK3PXP', name: 'ok', issuer: 'A' },
+    { secret: 'MZXW6YTBOI', name: 'md5', issuer: 'B', algorithm: 4 },
+    { secret: '', name: 'empty', issuer: 'C' }
+  ] }));
+  assert.equal(state.complete, true);
+  assert.deepEqual(state.accounts.map((item) => item.account), ['ok']);
+  assert.deepEqual(state.skippedAccounts.map((item) => item.name), ['B · md5', 'C · empty']);
+  assert.match(state.skippedAccounts[0].reason, /不支持的算法/);
+  assert.match(state.skippedAccounts[1].reason, /secret/);
+});
+await test('重复扫描同一页不会把不支持的账号数两遍；不支持的账号变了也算内容不一致', () => {
+  const make = (name) => googlePage({ batchSize: 2, batchIndex: 0, batchId: 3, accounts: [
+    { secret: 'JBSWY3DPEHPK3PXP', name: 'ok', issuer: 'A' }, { secret: 'MZXW6YTBOI', name, issuer: 'B', algorithm: 4 }] });
+  const state = appendGoogleBatchPage(createGoogleBatchState(make('md5')), make('md5'));
+  assert.equal(state.skippedAccounts.length, 1);
+  assert.throws(() => appendGoogleBatchPage(state, make('other')), /同一页二维码的内容不一致/);
+});
+await test('迁移链接的 data 里未转义的加号按 Base64 处理，不会被当成空格丢掉', () => {
+  const page = googlePage({ accounts: [{ secret: '>>>>>>>>>>', name: 'plus', issuer: 'A' }] });
+  const data = decodeURIComponent(page.uri.slice(page.uri.indexOf('data=') + 5));
+  assert.ok(data.includes('+'), '样例必须含加号：' + data);
+  const parsed = makeGoogleMigrationPage('otpauth-migration://offline?data=' + data);
+  assert.equal(parsed.result.accounts[0].secretBase32, page.result.accounts[0].secretBase32);
+});
+
 console.log('== Aegis 保险库 ==');
 await test('明文保险库：格式检查与条目解析', () => {
   const info = inspectAegisVault(aegisPlainText);
@@ -391,6 +418,17 @@ await test('加密保险库：缺解密适配器时由调用方处理（此处�
     () => decryptAegisVault(aegisEncryptedText, 'test', badCrypto),
     /当前设备不支持 scrypt/
   );
+});
+await test('加密保险库：密码正确但内容损坏时说明文件损坏，不误报密码错误', async () => {
+  const damaged = JSON.parse(aegisEncryptedText);
+  const db = Buffer.from(damaged.db, 'base64');
+  db[10] ^= 0xff;
+  damaged.db = db.toString('base64');
+  await assert.rejects(() => decryptAegisVault(JSON.stringify(damaged), 'test', nodeCrypto), /损坏/);
+});
+await test('加密保险库：设备侧密钥派生失败时如实报错，不误报密码错误', async () => {
+  const lowMemory = { ...nodeCrypto, async scrypt() { throw new Error('内存不足'); } };
+  await assert.rejects(() => decryptAegisVault(aegisEncryptedText, 'test', lowMemory), /内存不足/);
 });
 await test('损坏的 Aegis 文件明确报错', () => {
   assert.throws(() => inspectAegisVault('{}'), /不支持的 Aegis 备份版本/);
