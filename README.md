@@ -2,11 +2,11 @@
 
 TauthH 是一款无需注册、不联网的 HarmonyOS 双重验证工具。它在本机生成基于时间的一次性验证码（TOTP），支持扫码添加、加密备份和从其他验证器迁移。
 
-官网源码与静态页面位于 [`website/`](website/README.md)。
+[官网](https://tauthh.yopu.dev/) · [隐私政策](https://tauthh.yopu.dev/privacy.html) · [版本记录](CHANGELOG.md) · [开发环境](docs/dev-setup.md)
 
-**当前源码：v0.5.8（build 1000059，更新候选，尚未提审）；应用市场已上线 v0.5.7** · [版本记录](CHANGELOG.md) · [应用市场准备清单](docs/上架准备清单.md) · [v0.5.7 验收清单](docs/验收清单-v0.5.7.md)
+**已上架**。在华为应用市场搜索 TauthH 即可直接安装。[市场版 v0.5.7 源码](https://github.com/LanceC417/tauthh/tree/v0.5.7)可按标签查阅。GitHub 仅发布源码，不提供安装包、证书或代签服务。自行构建时请使用自己的签名。
 
-历史状态：build 1000055 已通过上一轮真机验收；build 1000056 只修正弹窗材质，已通过真机复验。前两次为历史记录。
+主线 v0.5.8（1000059）为更新候选，尚未上架。升级或换机前请先导出加密备份并妥善保管密码。
 
 ## 功能
 
@@ -39,7 +39,7 @@ cp app/build-profile.example.json5 app/build-profile.json5
 
 ## 验证与开发
 
-2026-12-25 TauthH 首版已上线；v0.5.8 安全修复经用户真机重点验收，国际化通过模拟器及全量回归，英文真机未另行验收。检查步骤及未单独确认的边界见 [v0.5.7 验收记录](docs/验收清单-v0.5.7.md)。验收不等于上架；正式发布签名、上传及审核仍按[上架准备清单](docs/上架准备清单.md)核验。
+开发者可参阅[历史验收与回归记录](docs/验收清单-v0.5.7.md)和[上架准备清单](docs/上架准备清单.md)。
 
 全量回归（测试文件缺失或原生工具链缺失默认 FAIL，不静默跳过）：
 
@@ -65,6 +65,9 @@ python3 tools/ente_native_compat.test.py
 
 源码入口见[代码导读](docs/代码导读.md)。加密导入的原生依赖及许可证见 [libsodium 说明](app/entry/src/main/cpp/vendor/README.md)。
 
-## 当前源码补充
 
-统一独立透明启动标志，深浅色适配，主界面加载成功后保留启动窗约 1 秒，普通回前台不重播。已完成签名构建及 Pura X View 覆盖安装；首发候选版本号与上架状态不变。
+## 许可与署名
+
+本项目的自研代码采用 [MIT 许可证](LICENSE)。复制或分发代码及其实质性部分时，请保留版权和许可声明。建议在项目说明中注明来源 [LanceC417/tauthh](https://github.com/LanceC417/tauthh)。第三方组件、品牌标识及其他单独声明权利的素材按各自授权使用。
+
+另见 [libsodium 许可](app/entry/src/main/cpp/vendor/libsodium-LICENSE)、[图标来源](docs/图标包.md)和[随包图标声明](app/entry/src/main/resources/rawfile/licenses/icons.txt)。反馈时请勿上传真实二维码、密钥或备份文件。

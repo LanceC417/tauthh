@@ -4,9 +4,8 @@
   "description": "Please describe the basic information.",
   "main": "",
   "author": "",
-  "license": "",
+  "license": "MIT",
   "dependencies": {
     "libtauthh_ente.so": "file:./src/main/cpp/types/libtauthh_ente"
   }
 }
-

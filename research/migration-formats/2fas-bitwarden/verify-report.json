@@ -2,7 +2,7 @@
   "generatedAt": "2026-12-09T07:20:56.036Z",
   "node": "v24.14.1",
   "openssl": "3.5.5",
-  "fixtureDir": "/Users/linksc/Desktop/Linksc/Code/AuthyH/research/migration-formats/2fas-bitwarden/fixtures",
+  "fixtureDir": "./fixtures",
   "twoFas": {
     "schemaVersionsSupported": [
       1,

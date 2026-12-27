@@ -681,7 +681,7 @@ const report = {
   generatedAt: new Date().toISOString(),
   node: process.version,
   openssl: process.versions.openssl,
-  fixtureDir: FIX,
+  fixtureDir: "./fixtures",
   twoFas: {
     schemaVersionsSupported: [1, 3, 4],
     schemaVersionsRejected: [5],
