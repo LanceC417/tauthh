@@ -77,7 +77,7 @@
     </section>
     <section id="availability" class="wrap section" aria-labelledby="availability-title">
       <div class="status">
-        <div><p class="eyebrow">获取应用</p><h2 id="availability-title">已上线华为应用市场</h2><p>v0.5.7 已上线，在华为应用市场搜索 TauthH 即可直接安装。GitHub 仅提供源码，不提供安装包或签名服务。源码更新候选 v0.5.8 包含安全修复和中英文适配，尚未提交新版审核；可用版本以应用市场实际展示为准。</p></div>
+        <div><p class="eyebrow">获取应用</p><h2 id="availability-title">已上线华为应用市场</h2><p>v0.5.7 已上线，在华为应用市场搜索 TauthH 即可直接安装。<a href="https://github.com/LanceC417/tauthh" style="color: inherit; text-decoration: underline">GitHub 源码</a>采用 MIT 许可证。安装请使用应用市场，项目不提供安装包或签名服务。源码更新候选 v0.5.8 包含安全修复和中英文适配，尚未提交新版审核；可用版本以应用市场实际展示为准。</p></div>
         <span class="badge"><span class="signal" aria-hidden="true"></span> v0.5.7 已上线</span>
       </div>
     </section>
