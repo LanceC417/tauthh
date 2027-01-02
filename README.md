@@ -68,6 +68,8 @@ python3 tools/ente_native_compat.test.py
 
 ## 许可与署名
 
-本项目的自研代码采用 [MIT 许可证](LICENSE)。复制或分发代码及其实质性部分时，请保留版权和许可声明。建议在项目说明中注明来源 [LanceC417/tauthh](https://github.com/LanceC417/tauthh)。第三方组件、品牌标识及其他单独声明权利的素材按各自授权使用。
+本项目的自研代码采用 [MIT 许可证](LICENSE)。复制或分发代码及其实质性部分时，请保留版权和许可声明。建议在项目说明中注明来源 [LanceC417/tauthh](https://github.com/LanceC417/tauthh)。
+
+学习、自用安装、协作 Fork 和推广原项目时可保留原标识。发布独立项目或应用时，请按许可证保留署名并注明代码来源。未经授权，不得将本项目的图标、Logo 或原创核心视觉用作自己的品牌。详见[品牌与署名说明](BRAND.md)及[视觉素材清单](ASSETS.md)。
 
 另见 [libsodium 许可](app/entry/src/main/cpp/vendor/libsodium-LICENSE)、[图标来源](docs/图标包.md)和[随包图标声明](app/entry/src/main/resources/rawfile/licenses/icons.txt)。反馈时请勿上传真实二维码、密钥或备份文件。
